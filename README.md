@@ -9,9 +9,11 @@ Built for the AAA Cost Code AI Challenge 2026.
 
 **1. One shared record.** Everyone who opens the link works on the same projects. Open it on two computers, sign nothing, and you see the same packages, the same changes and the same figures; a change made in one browser appears in the other within about ten seconds, and the header shows whether you are on the shared record or working in this browser alone.
 
+**Definitions used everywhere.** *Approved (committed)* is a variation that reached the project's final approval stage and carries an approved amount. *Uncommitted* is every change still in the cycle and not yet approved. The adjusted contract sum is the contract sum plus approved (committed) plus uncommitted, so a project's headline figure matches what it will cost if every change in the cycle is approved as it stands.
+
 **2. A procedure cycle per project.** Not every contract runs DCR, then CR, then VO. At project creation you set the stage names and their order, and the app uses those names everywhere: the workflow, the statuses, the change log, the summary, the owner report and every export. Presets are offered (standard DCR/CR/VO, an owner-start VO/Cost Assessment/Negotiation/Approved, a no-DCR NOC cycle, a direct-instruction cycle) and the stage list can be typed freely.
 
-**3. An owner report link.** From inside a project, copy the report link and send it to the project owner. It opens read-only with no login, has no route back into the app, and shows the procedure summary by stage, the contract sum, the variations approved to date, what is committed and pending, the adjusted contract sum, charts of the movement, the package table, the variation register, and the contract data and milestones. It downloads as a PDF (the whole report as it stands) and as an Excel extract of that project's variation register, and it prints.
+**3. An owner report link.** From inside a project, copy the report link and send it to the project owner. It opens read-only with no login, has no route back into the app, and shows the procedure summary by stage, the contract sum, the approved (committed) variations, the uncommitted exposure still in the cycle, the adjusted contract sum (contract sum plus approved plus uncommitted), charts of the movement, the package table, the variation register, and the contract data and milestones. It downloads as a PDF (the whole report as it stands) and as an Excel extract of that project's variation register, and it prints.
 
 ## Company access code
 

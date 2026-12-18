@@ -28,6 +28,7 @@ a{color:var(--accent)}
 .sample{font:600 12px var(--body);letter-spacing:.04em;text-transform:uppercase;color:var(--abort);background:var(--abort-soft);padding:3px 8px}
 .sheet{background:var(--sheet);border:1px solid var(--line);padding:16px;min-width:0}
 .titleblock{background:var(--sheet);border:2px solid var(--ink);display:grid;grid-template-columns:minmax(0,2.2fr) repeat(4,minmax(0,1fr))}
+.titleblock.four{grid-template-columns:repeat(4,minmax(0,1fr))}
 .titleblock>div{padding:10px 12px;border-left:1px solid var(--line);min-width:0}
 .titleblock>div:first-child{border-left:0}
 .tb-label{font:600 11px var(--body);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);display:block}
@@ -117,7 +118,7 @@ label.primary-l{background:var(--accent);border-color:var(--accent);color:var(--
 .rep-kicker{font:600 11px var(--body);letter-spacing:.14em;text-transform:uppercase;color:#0a56a0}
 .rep-sub{margin-top:6px;color:#566571}
 .rep-proc{margin-top:4px;font:600 13px var(--head);color:#14212b}
-.rep-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:26px}
+.rep-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px;margin-bottom:26px}
 .tile{border:1px solid #d3dbdc;border-top:3px solid #14212b;padding:10px 12px;display:grid;gap:3px}
 .tile-k{font:600 11px var(--body);letter-spacing:.08em;text-transform:uppercase;color:#566571}
 .tile-v{font:600 19px var(--mono)}
@@ -135,7 +136,7 @@ label.primary-l{background:var(--accent);border-color:var(--accent);color:var(--
 .rep-table tr.closed td{color:#8a97a0}
 .rep-table.tight td:first-child{color:#566571;width:42%}
 .rep-table .neg{color:#b3261e}
-.rep-table .mono{font-family:var(--mono);font-size:12px}
+.rep-table .mono{font-family:var(--mono);font-size:12px;white-space:nowrap}
 .chart{width:100%;height:auto;display:block;color:#14212b}
 .chart text.cv{font:600 12px var(--mono);fill:#14212b}
 .chart text.cl{font:600 11px var(--body);fill:#566571}
@@ -216,8 +217,15 @@ window.VARILINK_CONFIG = {
   function stageById(cycle, id) { return normalizeCycle(cycle).stages.find(s => s.id === id) || null; }
   function stageName(cycle, id) { const s = stageById(cycle, id); return s ? s.name : String(id || ''); }
   function stageIndex(cycle, id) { return normalizeCycle(cycle).stages.findIndex(s => s.id === id); }
+  // Does this stage record belong to that stage of the cycle? Records written before ids existed carry only the name.
+  function onStage(cycle, stage, stageId) {
+    if (!stage) return false;
+    if (stage.stageId) return stage.stageId === stageId;
+    const target = normalizeCycle(cycle).stages.find(x => x.id === stageId);
+    return !!target && String(stage.kind || '').toLowerCase() === String(target.name).toLowerCase();
+  }
   // The stage on a change record, tolerating records written before cycles existed (kind held the name).
-  function stageOf(change, stageId) { return (change.stages || []).find(s => (s.stageId || s.kind) === stageId) || null; }
+  function stageOf(change, stageId, cycle) { return (change.stages || []).find(s => onStage(cycle, s, stageId)) || null; }
   function stageNameOf(change, stage) { return (stage && (stage.kind || stageName(null, stage.stageId))) || ''; }
   function nextStage(cycle, stageId) {
     const c = normalizeCycle(cycle), i = c.stages.findIndex(s => s.id === stageId);
@@ -339,18 +347,27 @@ window.VARILINK_CONFIG = {
 
   function latestStage(change) { const s = change.stages || []; return s.length ? s[s.length - 1] : null; }
 
-  // The approved amount is final at the project's approval stage; otherwise the live AAA assessment is used.
+  // Approved (committed) means one thing only: the change reached the project's final approval stage and an amount was
+  // approved there. Everything else still in the cycle is uncommitted: exposure that has not been approved.
+  function changeState(change, cycle) {
+    const cyc = normalizeCycle(cycle), stages = change.stages || [];
+    if (stages.some(s => s.status === 'Cancelled')) return 'closed';
+    const ap = stages.find(s => onStage(cyc, s, cyc.approvalStage));
+    return ap && ap.status === 'Approved' && ap.approved !== '' && ap.approved != null ? 'approved' : 'uncommitted';
+  }
+
   function changeValue(change, pkg, cycle) {
     const cyc = normalizeCycle(cycle);
     const calc = computeChange(change, pkg);
     const stages = change.stages || [];
-    const atApproval = stages.find(s => (s.stageId || s.kind) === cyc.approvalStage && s.status === 'Approved' && s.approved !== '' && s.approved != null);
-    const vo = atApproval || stages.find(s => s.status === 'Approved' && s.approved !== '' && s.approved != null);
-    const closed = stages.some(s => s.status === 'Cancelled');
+    const state = changeState(change, cyc);
+    const ap = stages.find(s => onStage(cyc, s, cyc.approvalStage));
+    const approved = state === 'approved' ? num(ap.approved) : null;
+    const closed = state === 'closed';
     const latest = latestStage(change);
     const analysed = (change.lines || []).length > 0;
     const assessed = analysed ? calc.net : latest ? num(latest.amount) : 0;
-    return { calc, approved: vo ? num(vo.approved) : null, closed, analysed, assessed, contractor: calc.contractorTotal != null ? calc.contractorTotal : change.contractorSubmitted != null ? num(change.contractorSubmitted) : null, value: closed ? 0 : vo ? num(vo.approved) : assessed };
+    return { calc, state, approved, closed, analysed, assessed, contractor: calc.contractorTotal != null ? calc.contractorTotal : change.contractorSubmitted != null ? num(change.contractorSubmitted) : null, value: closed ? 0 : approved != null ? approved : assessed };
   }
 
   function chainChecks(change) {
@@ -386,14 +403,16 @@ window.VARILINK_CONFIG = {
     (pkg.changes || []).forEach(ch => {
       const v = changeValue(ch, pkg, cycle);
       if (v.closed) return;
-      if (v.approved != null) approved += v.approved; else pending += v.assessed;
+      if (v.state === 'approved') approved += v.approved; else pending += v.assessed;
       if (!v.analysed) { unanalysed += v.value; const d = ch.discipline || 'Not broken down'; byDiscipline[d] = round2((byDiscipline[d] || 0) + v.value); }
       omissions += v.calc.omissions; additions += v.calc.additions; abortive += v.calc.abortiveTotal; risk += v.calc.risk;
       if (v.contractor != null) contractorSubmitted += v.contractor;
       v.calc.lines.forEach(l => { byDiscipline[l.discipline] = round2((byDiscipline[l.discipline] || 0) + l.amount); });
     });
     const cumulative = round2(approved + pending);
-    return { contractSum: round2(contractSum), approved: round2(approved), pending: round2(pending), cumulative, omissions: round2(omissions), additions: round2(additions), abortive: round2(abortive), risk: round2(risk), unanalysed: round2(unanalysed), contractorSubmitted: round2(contractorSubmitted), byDiscipline, adjusted: round2(contractSum + cumulative), pct: contractSum ? cumulative / contractSum : 0 };
+    // Adjusted contract sum = contract sum + approved (committed) + uncommitted.
+    const adjusted = round2(contractSum + approved + pending);
+    return { contractSum: round2(contractSum), approved: round2(approved), pending: round2(pending), committed: round2(approved), uncommitted: round2(pending), cumulative, omissions: round2(omissions), additions: round2(additions), abortive: round2(abortive), risk: round2(risk), unanalysed: round2(unanalysed), contractorSubmitted: round2(contractorSubmitted), byDiscipline, adjusted, pct: contractSum ? approved / contractSum : 0 };
   }
 
   // One row per change, with a cell for every stage in the project's own cycle.
@@ -403,12 +422,12 @@ window.VARILINK_CONFIG = {
       const v = changeValue(ch, pkg, cyc);
       const latest = latestStage(ch) || {};
       const cells = {};
-      cyc.stages.forEach(s => { cells[s.id] = stageOf(ch, s.id) || {}; });
+      cyc.stages.forEach(s => { cells[s.id] = stageOf(ch, s.id, cyc) || {}; });
       return {
         id: ch.id, title: ch.title, reason: ch.reason, reasonRef: ch.reasonRef,
         si: (ch.si || []), contractor: v.contractor, assessed: v.assessed, approved: v.approved,
         cycle: cyc, cells, stages: ch.stages || [],
-        stage: latest.kind || '', stageId: latest.stageId || '', status: latest.status || '',
+        stage: latest.kind || '', stageId: latest.stageId || '', status: latest.status || '', state: v.state,
         variance: v.contractor == null ? null : round2(v.contractor - v.assessed),
         chain: (ch.stages || []).map(x => `${x.kind} ${x.no || ''}`.trim()).join(' > ')
       };
@@ -418,7 +437,7 @@ window.VARILINK_CONFIG = {
   // Where every change in a project sits right now, by stage name.
   function procedureSummary(project) {
     const cyc = cycleOf(project);
-    const rows = cyc.stages.map(s => ({ id: s.id, name: s.name, count: 0, pending: 0, approved: 0, open: 0 }));
+    const rows = cyc.stages.map(s => ({ id: s.id, name: s.name, count: 0, uncommitted: 0, pending: 0, approved: 0, open: 0 }));
     let approvedTotal = 0, pendingTotal = 0, closed = 0;
     (project.packages || []).forEach(pkg => (pkg.changes || []).forEach(ch => {
       const v = changeValue(ch, pkg, cyc);
@@ -427,11 +446,11 @@ window.VARILINK_CONFIG = {
       const id = latest.stageId || (cyc.stages.find(s => s.name === latest.kind) || {}).id;
       const row = rows.find(r => r.id === id) || rows[rows.length - 1];
       if (row) { row.count++; row.open++; }
-      if (v.approved != null) { approvedTotal += v.approved; if (row) row.approved += v.approved; }
-      else { pendingTotal += v.assessed; if (row) row.pending += v.assessed; }
+      if (v.state === 'approved') { approvedTotal += v.approved; if (row) row.approved += v.approved; }
+      else { pendingTotal += v.assessed; if (row) { row.pending += v.assessed; row.uncommitted += v.assessed; } }
     }));
-    rows.forEach(r => { r.approved = round2(r.approved); r.pending = round2(r.pending); });
-    return { cycle: cyc, rows, approved: round2(approvedTotal), pending: round2(pendingTotal), closed };
+    rows.forEach(r => { r.approved = round2(r.approved); r.pending = round2(r.pending); r.uncommitted = r.pending; });
+    return { cycle: cyc, rows, approved: round2(approvedTotal), pending: round2(pendingTotal), uncommitted: round2(pendingTotal), closed };
   }
 
   // Compares an original / revised take-off table with the BOQ.
@@ -533,7 +552,7 @@ window.VARILINK_CONFIG = {
     throw new Error('No valid JSON found in the reply.');
   }
 
-  const api = { round2, num, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
+  const api = { round2, num, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, changeState, onStage, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
     DEFAULT_STAGES, DEFAULT_STATUSES, PRESETS, normalizeCycle, cycleOf, stageById, stageName, stageIndex, stageOf, nextStage, requestStage, approvalStage, procedureSummary };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -1274,7 +1293,7 @@ window.sampleState = function () {
       const v = E.changeValue(c, k, cyc);
       const latest = E.latestStage(c) || {};
       const stages = c.stages || [];
-      out.push({ id: c.id, title: c.title, pkg: k.code, pkgName: k.name, stage: latest.kind || '-', status: latest.status || '-', assessed: v.assessed, approved: v.approved, closed: v.closed, date: (stages.slice(-1)[0] || {}).date || '' });
+      out.push({ id: c.id, title: c.title, pkg: k.code, pkgName: k.name, stage: latest.kind || '-', status: latest.status || '-', state: v.state, assessed: v.assessed, approved: v.approved, closed: v.closed, date: (stages.slice(-1)[0] || {}).date || '' });
     }));
     return out;
   }
@@ -1297,8 +1316,8 @@ window.sampleState = function () {
     const name = safeName(project) + ' - variation register';
 
     if (!window.ExcelJS) {
-      const head = ['Reference', 'Description', 'Package', 'Stage', 'Status', 'Date', 'Assessed (' + cur + ')', 'Approved (' + cur + ')'];
-      const csv = [head.join(',')].concat(rows.map(r => [r.id, r.title, r.pkg, r.stage, r.status, r.date, r.assessed, r.approved == null ? '' : r.approved].map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(','))).join('\r\n');
+      const head = ['Reference', 'Description', 'Package', 'Stage', 'Stage status', 'Variation', 'Date', 'Assessed, live (' + cur + ')', 'Approved, VO (' + cur + ')'];
+      const csv = [head.join(',')].concat(rows.map(r => [r.id, r.title, r.pkg, r.stage, r.status, r.state, r.date, r.assessed, r.approved == null ? '' : r.approved].map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(','))).join('\r\n');
       saveBlob(name + '.csv', new Blob([csv], { type: 'text/csv' }));
       return;
     }
@@ -1306,30 +1325,30 @@ window.sampleState = function () {
     const wb = new window.ExcelJS.Workbook();
     wb.creator = 'VariLink';
     const ws = wb.addWorksheet('Variation register');
-    ws.columns = [{ width: 16 }, { width: 58 }, { width: 12 }, { width: 18 }, { width: 18 }, { width: 12 }, { width: 18 }, { width: 18 }];
+    ws.columns = [{ width: 16 }, { width: 58 }, { width: 12 }, { width: 18 }, { width: 18 }, { width: 14 }, { width: 12 }, { width: 18 }, { width: 18 }];
     ws.getCell('A1').value = project.name; ws.getCell('A1').font = { bold: true, size: 14 };
     ws.getCell('A2').value = 'Variation register';
     ws.getCell('A3').value = (project.client || '') + (project.contract && project.contract.no ? '  ·  Contract ' + project.contract.no : '');
     ws.getCell('A4').value = 'Procedure: ' + cyc.stages.map(s => s.name).join(' > ');
     ws.getCell('A5').value = 'Report date: ' + new Date().toISOString().slice(0, 10);
     const headRow = ws.getRow(7);
-    headRow.values = ['Reference', 'Description', 'Package', 'Stage', 'Status', 'Date', 'Assessed (' + cur + ')', 'Approved (' + cur + ')'];
+    headRow.values = ['Reference', 'Description', 'Package', 'Stage', 'Stage status', 'Variation', 'Date', 'Assessed, live (' + cur + ')', 'Approved, VO (' + cur + ')'];
     headRow.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14212B' } }; c.alignment = { vertical: 'middle', wrapText: true }; });
     rows.forEach((r, i) => {
       const row = ws.getRow(8 + i);
-      row.values = [r.id, r.title, r.pkg, r.stage, r.status, r.date, r.assessed, r.approved == null ? '' : r.approved];
-      [7, 8].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+      row.values = [r.id, r.title, r.pkg, r.stage, r.status, r.state === 'approved' ? 'Approved (committed)' : r.state === 'closed' ? 'Cancelled' : 'Uncommitted', r.date, r.assessed, r.approved == null ? '' : r.approved];
+      [8, 9].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0');
       row.getCell(2).alignment = { wrapText: true, vertical: 'top' };
     });
     const totRow = ws.getRow(9 + rows.length);
-    totRow.values = ['', 'Total', '', '', '', '', { formula: 'SUM(G8:G' + (7 + rows.length) + ')', result: Math.round(total('approved') + total('pending')) }, { formula: 'SUM(H8:H' + (7 + rows.length) + ')', result: Math.round(total('approved')) }];
+    totRow.values = ['', 'Total', '', '', '', '', '', { formula: 'SUM(H8:H' + (7 + rows.length) + ')', result: Math.round(total('approved') + total('pending')) }, { formula: 'SUM(I8:I' + (7 + rows.length) + ')', result: Math.round(total('approved')) }];
     totRow.font = { bold: true };
-    [7, 8].forEach(c => totRow.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+    [8, 9].forEach(c => totRow.getCell(c).numFmt = '#,##0;[Red]-#,##0');
 
     const sm = wb.addWorksheet('Procedure summary');
     sm.columns = [{ width: 24 }, { width: 12 }, { width: 18 }, { width: 18 }];
     sm.getCell('A1').value = project.name + ' - procedure summary'; sm.getCell('A1').font = { bold: true, size: 13 };
-    const sh = sm.getRow(3); sh.values = ['Stage', 'Changes', 'Pending (' + cur + ')', 'Approved (' + cur + ')'];
+    const sh = sm.getRow(3); sh.values = ['Stage', 'Changes', 'Uncommitted (' + cur + ')', 'Approved, committed (' + cur + ')'];
     sh.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14212B' } }; });
     proc.rows.forEach((r, i) => { const row = sm.getRow(4 + i); row.values = [r.name, r.count, r.pending, r.approved]; [3, 4].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0'); });
     const st = sm.getRow(5 + proc.rows.length);
@@ -1400,7 +1419,7 @@ window.sampleState = function () {
     const approved = Math.round(total('approved'));
     const pending = Math.round(total('pending'));
     const adjusted = contractSum + approved + pending;
-    const committedPct = contractSum ? (approved + pending) / contractSum : 0;
+    const approvedPct = contractSum ? approved / contractSum : 0;
     const proc = E.procedureSummary(project);
     const contract = project.contract || {};
     const date = opts.date || new Date().toISOString().slice(0, 10);
@@ -1413,9 +1432,9 @@ window.sampleState = function () {
 
     const tiles = [
       { k: 'Contract sum', v: money(contractSum), s: cur + ' · ' + (project.packages || []).length + ' packages' },
-      { k: 'Approved variations', v: money(approved), s: contractSum ? pct(approved / contractSum) + ' of the contract' : '', tone: approved < 0 ? 'neg' : '' },
-      { k: 'Committed, pending approval', v: money(pending), s: contractSum ? pct(pending / contractSum) + ' of the contract' : '', tone: 'warn' },
-      { k: 'Adjusted contract sum', v: money(adjusted), s: pct(committedPct) + ' movement', tone: 'accent' }
+      { k: 'Approved (committed)', v: money(approved), s: contractSum ? pct(approvedPct) + ' of the contract' : '', tone: approved < 0 ? 'neg' : '' },
+      { k: 'Uncommitted', v: money(pending), s: 'in the cycle, not approved', tone: 'warn' },
+      { k: 'Adjusted contract sum', v: money(adjusted), s: 'contract + approved + uncommitted', tone: 'accent' }
     ].map(t => `<div class="tile ${t.tone || ''}"><span class="tile-k">${esc(t.k)}</span><span class="tile-v">${esc(cur + ' ' + t.v)}</span><span class="tile-s">${esc(t.s)}</span></div>`).join('');
 
     return `<div class="report">
@@ -1440,7 +1459,7 @@ window.sampleState = function () {
     <p class="rep-note">Where every change on this project stands today, by the stages this project runs.</p>
     <div class="rep-split">
       <table class="rep-table">
-        <thead><tr><th>Stage</th><th class="num">Changes</th><th class="num">Pending</th><th class="num">Approved</th></tr></thead>
+        <thead><tr><th>Stage</th><th class="num">Changes</th><th class="num">Uncommitted</th><th class="num">Approved (committed)</th></tr></thead>
         <tbody>
           ${proc.rows.map(r => `<tr><td><strong>${esc(r.name)}</strong></td><td class="num">${r.count}</td><td class="num ${r.pending < 0 ? 'neg' : ''}">${money(r.pending)}</td><td class="num ${r.approved < 0 ? 'neg' : ''}">${money(r.approved)}</td></tr>`).join('')}
           <tr class="total"><td>Total</td><td class="num">${allRows.filter(r => !r.closed).length}</td><td class="num">${money(pending)}</td><td class="num">${money(approved)}</td></tr>
@@ -1452,18 +1471,18 @@ window.sampleState = function () {
 
   <section class="rep-sec" data-block>
     <h2><span>2</span> Contract sum movement</h2>
-    <p class="rep-note">The contract sum, the variations approved to date, the amount committed but still to be approved, and the resulting adjusted contract sum. A negative committed figure means the variations awaiting approval are net omissions.</p>
+    <p class="rep-note">Approved (committed) is only what reached the final approval stage and carries a variation order. Uncommitted is every change still in the cycle and not yet approved: DCR, CR, notice, cost assessment, negotiation. The adjusted contract sum is the contract sum plus approved plus uncommitted. A negative uncommitted figure means the changes still in the cycle are net omissions.</p>
     <div class="rep-chart wide">${colChart([
       { label: 'Contract sum', value: contractSum, display: short(contractSum), color: '#14212b' },
-      { label: 'Approved', value: approved, display: (approved >= 0 ? '+' : '') + short(approved), color: '#17703c' },
-      { label: 'Committed', value: pending, display: (pending >= 0 ? '+' : '') + short(pending), color: '#b06f00' },
-      { label: 'Adjusted sum', value: adjusted, display: short(adjusted), color: '#0a56a0' }
+      { label: 'Approved (committed)', value: approved, display: (approved >= 0 ? '+' : '') + short(approved), color: '#17703c' },
+      { label: 'Uncommitted', value: pending, display: (pending >= 0 ? '+' : '') + short(pending), color: '#b06f00' },
+      { label: 'Adjusted contract sum', value: adjusted, display: short(adjusted), color: '#0a56a0' }
     ], 250)}</div>
     <table class="rep-table tight">
       <tbody>
         <tr><td>Original contract sum</td><td class="num">${esc(cur)} ${money(contractSum)}</td></tr>
-        <tr><td>Approved variations to date</td><td class="num ${approved < 0 ? 'neg' : ''}">${esc(cur)} ${money(approved)}</td></tr>
-        <tr><td>Committed, pending approval</td><td class="num ${pending < 0 ? 'neg' : ''}">${esc(cur)} ${money(pending)}</td></tr>
+        <tr><td>Approved (committed) variations to date</td><td class="num ${approved < 0 ? 'neg' : ''}">${esc(cur)} ${money(approved)}</td></tr>
+        <tr><td>Uncommitted, still in the cycle</td><td class="num ${pending < 0 ? 'neg' : ''}">${esc(cur)} ${money(pending)}</td></tr>
         <tr class="total"><td>Adjusted contract sum</td><td class="num">${esc(cur)} ${money(adjusted)}</td></tr>
       </tbody>
     </table>
@@ -1472,13 +1491,13 @@ window.sampleState = function () {
   <section class="rep-sec" data-block>
     <h2><span>3</span> By package</h2>
     <div class="rep-chart wide">${stackedRows(sums.map(({ k, s }) => ({ label: k.code + ' ' + k.name, approved: s.approved, pending: s.pending, display: (s.approved + s.pending >= 0 ? '+' : '') + money(s.approved + s.pending) })))}
-      <div class="legend"><span><i class="lg-a"></i>Approved</span><span><i class="lg-p"></i>Committed, pending</span><span><i class="lg-n"></i>Net omission</span></div>
+      <div class="legend"><span><i class="lg-a"></i>Approved (committed)</span><span><i class="lg-p"></i>Uncommitted</span><span><i class="lg-n"></i>Net omission</span></div>
     </div>
     <table class="rep-table">
-      <thead><tr><th>Package</th><th>Contractor</th><th class="num">Contract sum</th><th class="num">Approved</th><th class="num">Committed</th><th class="num">Adjusted</th><th class="num">% of contract</th></tr></thead>
+      <thead><tr><th>Package</th><th>Contractor</th><th class="num">Contract sum</th><th class="num">Approved (committed)</th><th class="num">Uncommitted</th><th class="num">Adjusted</th><th class="num">% approved</th></tr></thead>
       <tbody>
         ${sums.map(({ k, s }) => `<tr><td><strong>${esc(k.code)}</strong> ${esc(k.name)}</td><td>${esc(k.contractor || '')}</td><td class="num">${money(s.contractSum)}</td><td class="num ${s.approved < 0 ? 'neg' : ''}">${money(s.approved)}</td><td class="num ${s.pending < 0 ? 'neg' : ''}">${money(s.pending)}</td><td class="num">${money(s.adjusted)}</td><td class="num">${pct(s.pct)}</td></tr>`).join('')}
-        <tr class="total"><td colspan="2">Total</td><td class="num">${money(contractSum)}</td><td class="num">${money(approved)}</td><td class="num">${money(pending)}</td><td class="num">${money(adjusted)}</td><td class="num">${pct(committedPct)}</td></tr>
+        <tr class="total"><td colspan="2">Total</td><td class="num">${money(contractSum)}</td><td class="num">${money(approved)}</td><td class="num">${money(pending)}</td><td class="num">${money(adjusted)}</td><td class="num">${pct(approvedPct)}</td></tr>
       </tbody>
     </table>
   </section>
@@ -1486,9 +1505,9 @@ window.sampleState = function () {
   <section class="rep-sec" data-block>
     <h2><span>4</span> Variation register</h2>
     <table class="rep-table">
-      <thead><tr><th>Reference</th><th>Description</th><th>Package</th><th>Stage</th><th>Status</th><th class="num">Assessed</th><th class="num">Approved</th></tr></thead>
+      <thead><tr><th>Reference</th><th>Description</th><th>Package</th><th>Stage</th><th>Stage status</th><th>Variation</th><th class="num">Assessed, live</th><th class="num">Approved, VO</th></tr></thead>
       <tbody>
-        ${regRows.map(r => `<tr class="${r.closed ? 'closed' : ''}"><td class="mono">${esc(r.id)}</td><td>${esc(r.title)}</td><td>${esc(r.pkg)}</td><td>${esc(r.stage)}</td><td>${esc(r.status)}</td><td class="num ${r.assessed < 0 ? 'neg' : ''}">${money(r.assessed)}</td><td class="num">${r.approved == null ? '&ndash;' : money(r.approved)}</td></tr>`).join('') || '<tr><td colspan="7">No variations recorded.</td></tr>'}
+        ${regRows.map(r => `<tr class="${r.closed ? 'closed' : ''}"><td class="mono">${esc(r.id)}</td><td>${esc(r.title)}</td><td>${esc(r.pkg)}</td><td>${esc(r.stage)}</td><td>${esc(r.status)}</td><td>${r.state === 'approved' ? 'Approved (committed)' : r.state === 'closed' ? 'Cancelled' : 'Uncommitted'}</td><td class="num ${r.assessed < 0 ? 'neg' : ''}">${money(r.assessed)}</td><td class="num">${r.approved == null ? '&ndash;' : money(r.approved)}</td></tr>`).join('') || '<tr><td colspan="8">No variations recorded.</td></tr>'}
       </tbody>
     </table>
     ${allRows.length > REGISTER_CAP ? `<p class="rep-note">Showing the first ${REGISTER_CAP} of ${allRows.length} changes. The full register for this project is in the Excel download.</p>` : ''}
@@ -1520,7 +1539,7 @@ window.sampleState = function () {
   </section>
 
   <footer class="rep-foot" data-block>
-    <p>This report is read-only and is generated from the live project record. Amounts are exclusive of VAT unless the contract states otherwise. Committed amounts are the assessed value of variations not yet approved and may change.</p>
+    <p>This report is read-only and is generated from the live project record. Amounts are exclusive of VAT unless the contract states otherwise. Approved (committed) is only what reached the final approval stage with a variation order. Uncommitted is the assessed value of every change still in the cycle and not yet approved, and may change.</p>
     <p>Generated ${esc(date)} · VariLink</p>
   </footer>
 </div>`;
@@ -1609,16 +1628,16 @@ function reportView(){
 async function loadReport(id){reportData=null;render();if(!storeReady)await new Promise(r=>storeWaiters.push(r));const r=await window.Store.fetchProject(id);reportData=r?{project:r.project,mode:r.mode}:{error:'No project with this reference was found in the shared record.'};render()}
 function homeView(){return `<div class="row between"><div class="stack" style="gap:4px"><h1>Variation and change management</h1><p class="muted">From the first instruction to the approved variation: one record, priced by your contract rules.</p></div>
 <div class="row"><button class="btn primary" data-act="newProject">New project</button><label class="btn">Import cost report<input type="file" accept=".xlsx,.xls" hidden data-act="smart" data-hint="report"></label><label class="btn">Open project file<input type="file" accept=".json" data-act="importJson" hidden></label><button class="btn" data-act="settings">AI settings</button></div></div>
-<div class="scroll"><table><thead><tr><th>Project</th><th>Client</th><th>Procedure</th><th>Packages</th><th class="num">Contract sum</th><th class="num">Cumulative variations</th><th class="num">Open items</th><th></th></tr></thead><tbody>
-${state.projects.map(p=>{const c0=E.cycleOf(p),s=p.packages.map(k=>E.packageSummary(k,c0));const open=p.packages.reduce((n,k)=>n+k.changes.filter(c=>{const l=E.latestStage(c);return l&&l.status!=='Approved'&&l.status!=='Cancelled'}).length,0);return `<tr class="link" data-open-project="${p.id}"><td><strong>${esc(p.name)}</strong> ${p.sample?'<span class="sample">Sample data</span>':''}</td><td>${esc(p.client)}</td><td class="small">${c0.stages.map(s=>esc(s.name)).join(' &rarr; ')}</td><td>${p.packages.length}</td><td class="num">${money(s.reduce((a,x)=>a+x.contractSum,0))}</td><td class="num">${money(s.reduce((a,x)=>a+x.cumulative,0))}</td><td class="num">${open}</td><td><button class="ghost btn danger" data-del-project="${p.id}">Delete</button></td></tr>`}).join('')||'<tr><td colspan="8" class="muted">No projects yet. Choose New project.</td></tr>'}
+<div class="scroll"><table><thead><tr><th>Project</th><th>Client</th><th>Procedure</th><th>Packages</th><th class="num">Contract sum</th><th class="num">Approved (committed)</th><th class="num">Uncommitted</th><th class="num">Uncommitted items</th><th></th></tr></thead><tbody>
+${state.projects.map(p=>{const c0=E.cycleOf(p),s=p.packages.map(k=>E.packageSummary(k,c0));const open=p.packages.reduce((n,k)=>n+k.changes.filter(c=>E.changeValue(c,k,c0).state==='uncommitted').length,0);return `<tr class="link" data-open-project="${p.id}"><td><strong>${esc(p.name)}</strong> ${p.sample?'<span class="sample">Sample data</span>':''}</td><td>${esc(p.client)}</td><td class="small">${c0.stages.map(s=>esc(s.name)).join(' &rarr; ')}</td><td>${p.packages.length}</td><td class="num">${money(s.reduce((a,x)=>a+x.contractSum,0))}</td><td class="num">${money(s.reduce((a,x)=>a+x.approved,0))}</td><td class="num">${money(s.reduce((a,x)=>a+x.uncommitted,0))}</td><td class="num">${open}</td><td><button class="ghost btn danger" data-del-project="${p.id}">Delete</button></td></tr>`}).join('')||'<tr><td colspan="9" class="muted">No projects yet. Choose New project.</td></tr>'}
 </tbody></table></div>
 <p class="small muted">${window.Store.mode==='shared'?'Everyone who opens this link works on the same projects.':'This copy is working in this browser alone; the shared record is unreachable.'} Use sample or anonymised data only. Save a project file to keep a copy of your own.</p>`}
 function projectView(){const p=P(),c0=E.cycleOf(p),sums=p.packages.map(k=>({k,s:E.packageSummary(k,c0)}));const t=f=>sums.reduce((a,x)=>a+x.s[f],0);
  return `<div class="row between"><div class="stack" style="gap:4px"><h1>${esc(p.name)}</h1><p class="muted">${esc(p.client)} · ${esc(p.currency)} ${p.sample?'<span class="sample">Sample data</span>':''}</p></div>
  <div class="row"><button class="btn primary" data-act="newPackage">New package</button><button class="btn" data-act="exportProjectLog">Export variation summary</button><button class="btn" data-act="exportJson">Save project file</button></div></div>
- <div class="titleblock"><div><span class="tb-label">Project</span><span class="tb-val">${esc(p.name)}</span></div><div><span class="tb-label">Contract sum</span><span class="tb-val mono">${money(t('contractSum'))}</span></div><div><span class="tb-label">Approved</span><span class="tb-val mono">${money(t('approved'))}</span></div><div><span class="tb-label">Pending</span><span class="tb-val mono">${money(t('pending'))}</span></div><div><span class="tb-label">Adjusted sum</span><span class="tb-val mono">${money(t('adjusted'))}</span></div></div>
- <div class="scroll"><table><thead><tr><th>Package</th><th>Name</th><th>Contractor</th><th>Contract</th><th class="num">Contract sum</th><th class="num">Omissions</th><th class="num">Additions</th><th class="num">Abortive</th><th class="num">Cumulative</th><th class="num">% of contract</th></tr></thead><tbody>
- ${sums.map(({k,s})=>`<tr class="link" data-open-package="${k.id}"><td><strong>${esc(k.code)}</strong></td><td>${esc(k.name)}</td><td>${esc(k.contractor)}</td><td>${esc(k.contract.type)}</td><td class="num">${money(s.contractSum)}</td><td class="num omit">${money(s.omissions)}</td><td class="num add">${money(s.additions)}</td><td class="num abort">${money(s.abortive)}</td><td class="num">${money(s.cumulative)}</td><td class="num">${(s.pct*100).toFixed(2)}%</td></tr>`).join('')}
+ <div class="titleblock"><div><span class="tb-label">Project</span><span class="tb-val">${esc(p.name)}</span></div><div><span class="tb-label">Contract sum</span><span class="tb-val mono">${money(t('contractSum'))}</span></div><div><span class="tb-label">Approved (committed)</span><span class="tb-val mono">${money(t('approved'))}</span></div><div><span class="tb-label">Uncommitted</span><span class="tb-val mono">${money(t('uncommitted'))}</span></div><div><span class="tb-label">Adjusted contract sum</span><span class="tb-val mono">${money(t('adjusted'))}</span></div></div>
+ <div class="scroll"><table><thead><tr><th>Package</th><th>Name</th><th>Contractor</th><th>Contract</th><th class="num">Contract sum</th><th class="num">Omissions</th><th class="num">Additions</th><th class="num">Abortive</th><th class="num">Approved (committed)</th><th class="num">Uncommitted</th><th class="num">Adjusted</th><th class="num">% approved</th></tr></thead><tbody>
+ ${sums.map(({k,s})=>`<tr class="link" data-open-package="${k.id}"><td><strong>${esc(k.code)}</strong></td><td>${esc(k.name)}</td><td>${esc(k.contractor)}</td><td>${esc(k.contract.type)}</td><td class="num">${money(s.contractSum)}</td><td class="num omit">${money(s.omissions)}</td><td class="num add">${money(s.additions)}</td><td class="num abort">${money(s.abortive)}</td><td class="num">${money(s.approved)}</td><td class="num">${money(s.uncommitted)}</td><td class="num">${money(s.adjusted)}</td><td class="num">${(s.pct*100).toFixed(2)}%</td></tr>`).join('')}
  </tbody></table></div>
  <div class="sheet stack"><div class="row between"><h2>Procedure cycle</h2><div class="row"><button class="btn" data-act="projectSettings">Edit project and cycle</button><button class="btn" data-act="openReport">Open owner report</button><button class="btn primary" data-act="copyReport">Copy owner report link</button></div></div>
  <p class="small muted">This project runs its own stages, in this order. These names are used in the workflow, the change log, the summary, the owner report and every export.</p>
@@ -1639,13 +1658,14 @@ function packageView(){const k=K(),tab=view.tab||'changes',s=E.packageSummary(k,
  const tabs=[['changes','Changes'],['vos','Variation orders'],['contract','Contract and documents'],['boq','BOQ'],['log','Change log'],['summary','Summary']];
  return `<div class="row between"><div class="stack" style="gap:4px"><h1>${esc(k.code)} ${esc(k.name)}</h1><p class="muted">${esc(k.contractor)} · ${esc(k.contract.type==='Other'?k.contract.typeOther||'Other':k.contract.type)}</p></div><div class="row"><button class="btn primary" data-act="newChange">New change</button><button class="btn" data-act="exportLog">Export change log</button></div></div>
  ${dropBar('Drop anything for this package: BOQ, CR form, contract PDF, take-off. Excel, PDF or Outlook.')}
- <div class="titleblock"><div><span class="tb-label">Contract sum</span><span class="tb-val mono">${money(s.contractSum)}</span></div><div><span class="tb-label">Approved VOs</span><span class="tb-val mono">${money(s.approved)}</span></div><div><span class="tb-label">Pending assessments</span><span class="tb-val mono">${money(s.pending)}</span></div><div><span class="tb-label">Cumulative</span><span class="tb-val mono">${money(s.cumulative)}</span></div><div><span class="tb-label">Adjusted sum</span><span class="tb-val mono">${money(s.adjusted)}</span></div></div>
+ <div class="titleblock four"><div><span class="tb-label">Contract sum</span><span class="tb-val mono">${money(s.contractSum)}</span></div><div><span class="tb-label">Approved (committed)</span><span class="tb-val mono">${money(s.approved)}</span></div><div><span class="tb-label">Uncommitted</span><span class="tb-val mono">${money(s.uncommitted)}</span></div><div><span class="tb-label">Adjusted contract sum</span><span class="tb-val mono">${money(s.adjusted)}</span></div></div>
  <div class="tabs" role="tablist">${tabs.map(([id,l])=>`<button role="tab" aria-selected="${id===tab}" data-tab="${id}">${l}</button>`).join('')}</div>
  ${({changes:changesTab,vos:vosTab,contract:contractTab,boq:boqTab,log:logTab,summary:summaryTab})[tab]()}`}
 function statusChip(st){const c=st==='Approved'?'ok':st==='Cancelled'?'stop':'wait';return `<span class="chip ${c}">${esc(st||'-')}</span>`}
+function stateChip(st){const c=st==='approved'?'ok':st==='closed'?'stop':'wait';return `<span class="chip ${c}">${st==='approved'?'Approved (committed)':st==='closed'?'Cancelled':'Uncommitted'}</span>`}
 function changesTab(){const k=K();const over=E.boqOveromissions(k);
- return `${alerts(over)}<div class="scroll"><table><thead><tr><th>Change</th><th>Title</th><th>Chain</th><th>Status</th><th class="num">AAA net</th><th class="num">Contractor</th><th class="num">Approved</th></tr></thead><tbody>
- ${k.changes.map(c=>{const v=E.changeValue(c,k),l=E.latestStage(c)||{};return `<tr class="link" data-open-change="${c.id}"><td class="mono">${esc(c.id)}</td><td>${esc(c.title)}</td><td>${esc((c.stages||[]).map(s=>s.kind).join(' > '))}</td><td>${statusChip(l.status)}</td><td class="num">${money(v.assessed)}</td><td class="num">${money(v.contractor)}</td><td class="num">${money(v.approved)}</td></tr>`}).join('')||'<tr><td colspan="7" class="muted">No changes yet. Choose New change to raise the first one.</td></tr>'}
+ return `${alerts(over)}<div class="scroll"><table><thead><tr><th>Change</th><th>Title</th><th>Chain</th><th>Stage status</th><th>Variation</th><th class="num">AAA net</th><th class="num">Contractor</th><th class="num">Approved amount</th></tr></thead><tbody>
+ ${k.changes.map(c=>{const v=E.changeValue(c,k,cyc()),l=E.latestStage(c)||{};return `<tr class="link" data-open-change="${c.id}"><td class="mono">${esc(c.id)}</td><td>${esc(c.title)}</td><td>${esc((c.stages||[]).map(s=>s.kind).join(' > '))}</td><td>${statusChip(l.status)}</td><td>${stateChip(v.state)}</td><td class="num">${money(v.assessed)}</td><td class="num">${money(v.contractor)}</td><td class="num">${money(v.approved)}</td></tr>`}).join('')||'<tr><td colspan="8" class="muted">No changes yet. Choose New change to raise the first one.</td></tr>'}
  </tbody></table></div>`}
 function alerts(list){return list&&list.length?`<div class="alerts">${list.map(a=>`<div class="alert ${a.level==='error'?'error':''}">${esc(a.line?a.line+': ':'')}${esc(a.text)}</div>`).join('')}</div>`:''}
 function fld(label,bind,val,type='text',opts){const id='f-'+bind.replace(/\W/g,'-');const ctl=opts?`<select id="${id}" data-bind="${bind}">${opts.map(o=>`<option ${o===val?'selected':''}>${esc(o)}</option>`).join('')}</select>`:type==='area'?`<textarea id="${id}" data-bind="${bind}">${esc(val)}</textarea>`:`<input id="${id}" type="${type}" data-bind="${bind}" value="${esc(val)}">`;return `<label class="field"><span>${label}</span>${ctl}</label>`}
@@ -1664,11 +1684,11 @@ function boqTab(){const k=K(),total=k.boq.reduce((a,b)=>a+E.num(b.qty)*E.num(b.r
  ${k.boq.map((b,i)=>`<tr><td><input aria-label="Code" data-bind="boq.${i}.code" value="${esc(b.code)}"></td><td><input aria-label="Description" data-bind="boq.${i}.desc" value="${esc(b.desc)}"></td><td><input aria-label="Unit" data-bind="boq.${i}.unit" value="${esc(b.unit)}" style="width:64px"></td><td><input aria-label="Quantity" class="num" type="number" data-bind="boq.${i}.qty" value="${esc(b.qty)}" style="width:100px"></td><td><input aria-label="Rate" class="num" type="number" data-bind="boq.${i}.rate" value="${esc(b.rate)}" style="width:100px"></td><td class="num">${money(E.num(b.qty)*E.num(b.rate))}</td><td><input aria-label="Discipline" data-bind="boq.${i}.discipline" value="${esc(b.discipline)}" style="width:110px"></td><td><button class="ghost btn" data-del-boq="${i}">Remove</button></td></tr>`).join('')}
  <tr class="total"><td colspan="5">Total</td><td class="num">${money(total)}</td><td colspan="2"></td></tr></tbody></table></div>`}
 function logTab(){const k=K(),c0=cyc(),rows=E.logRows(k,c0);const st=s=>s&&s.no?`${esc(s.no)}<br><span class="small muted">${esc(s.date)}</span>`:'-';
- return `<div class="scroll"><table><thead><tr><th>Change</th><th style="min-width:220px">Title</th><th>Reason</th>${c0.stages.map(x=>`<th>${esc(x.name)}</th>`).join('')}<th>SI</th><th>Status</th><th class="num">Contractor</th><th class="num">AAA assessed</th><th class="num">Approved</th><th class="num">Contractor less AAA</th></tr></thead><tbody>
- ${rows.map(r=>`<tr class="link" data-open-change="${r.id}"><td class="mono">${esc(r.id)}</td><td>${esc(r.title)}</td><td>${esc(r.reason)}<br><span class="small muted">${esc(r.reasonRef)}</span></td>${c0.stages.map(x=>`<td>${st(r.cells[x.id])}</td>`).join('')}<td>${r.si.length?r.si.map(st).join('<br>'):'-'}</td><td>${statusChip(r.status)}</td><td class="num">${money(r.contractor)}</td><td class="num">${money(r.assessed)}</td><td class="num">${money(r.approved)}</td><td class="num">${money(r.variance)}</td></tr>`).join('')}
+ return `<div class="scroll"><table><thead><tr><th>Change</th><th style="min-width:220px">Title</th><th>Reason</th>${c0.stages.map(x=>`<th>${esc(x.name)}</th>`).join('')}<th>SI</th><th>Stage status</th><th>Variation</th><th class="num">Contractor</th><th class="num">AAA assessed</th><th class="num">Approved amount</th><th class="num">Contractor less AAA</th></tr></thead><tbody>
+ ${rows.map(r=>`<tr class="link" data-open-change="${r.id}"><td class="mono">${esc(r.id)}</td><td>${esc(r.title)}</td><td>${esc(r.reason)}<br><span class="small muted">${esc(r.reasonRef)}</span></td>${c0.stages.map(x=>`<td>${st(r.cells[x.id])}</td>`).join('')}<td>${r.si.length?r.si.map(st).join('<br>'):'-'}</td><td>${statusChip(r.status)}</td><td>${stateChip(r.state)}</td><td class="num">${money(r.contractor)}</td><td class="num">${money(r.assessed)}</td><td class="num">${money(r.approved)}</td><td class="num">${money(r.variance)}</td></tr>`).join('')}
  </tbody></table></div>`}
 function summaryTab(){const k=K(),c0=cyc(),s=E.packageSummary(k,c0),ent=Object.entries(s.byDiscipline),max=Math.max(1,...ent.map(e=>Math.abs(e[1])));
- return `<div class="grid"><div class="sheet stack"><h2>Variation build-up</h2><table><tbody><tr><td>Omissions</td><td class="num omit">${money(s.omissions)}</td></tr><tr><td>Additions</td><td class="num add">${money(s.additions)}</td></tr><tr><td>Abortive work</td><td class="num abort">${money(s.abortive)}</td></tr><tr><td>Risk allowance</td><td class="num">${money(s.risk)}</td></tr><tr><td>Not broken down into items</td><td class="num">${money(s.unanalysed)}</td></tr><tr><td>Cumulative after approved ${esc(E.approvalStage(c0).name)} values</td><td class="num">${money(s.cumulative)}</td></tr></tbody></table></div>
+ return `<div class="grid"><div class="sheet stack"><h2>Variation build-up</h2><table><tbody><tr><td>Omissions</td><td class="num omit">${money(s.omissions)}</td></tr><tr><td>Additions</td><td class="num add">${money(s.additions)}</td></tr><tr><td>Abortive work</td><td class="num abort">${money(s.abortive)}</td></tr><tr><td>Risk allowance</td><td class="num">${money(s.risk)}</td></tr><tr><td>Not broken down into items</td><td class="num">${money(s.unanalysed)}</td></tr><tr><td>Approved (committed)</td><td class="num">${money(s.approved)}</td></tr><tr><td>Uncommitted, still in the cycle</td><td class="num">${money(s.uncommitted)}</td></tr><tr class="total"><td>Adjusted contract sum</td><td class="num">${money(s.adjusted)}</td></tr></tbody></table></div>
  <div class="sheet stack"><h2>By discipline</h2><div class="bars">${ent.map(([d,v])=>`<div class="bar"><span>${esc(d)}</span><span><i class="${v<0?'neg':''}" style="width:${Math.abs(v)/max*100}%"></i></span><span class="num">${money(v)}</span></div>`).join('')}</div></div></div>`}
 
 function changeView(){const k=K(),c=C(),calc=E.computeChange(c,k),tab=view.tab||'scope';
@@ -1903,20 +1923,20 @@ async function exportVO(v){const p=P(),k=K(),wb=new ExcelJS.Workbook();const ws=
  [['Original Contract Sum',orig],['Approved VOs',prev],['Previous Revised Contract Sum',orig+prev],['Value This VO',tot],['Current Revised Contract Sum',orig+prev+tot]].forEach(x=>{ws.getCell(r,3).value=x[0];ws.getCell(r,3).font={name:'Arial',size:10,bold:true};ws.getCell(r,7).value=x[1];ws.getCell(r,7).numFmt=PF;r++});ws.getCell(r+1,3).value='IN WORDS : '+Rd.amountWords(tot);
  ws.pageSetup={paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:1};await saveBook(wb,v.no+' '+k.code+'.xlsx')}
 function logSheet(wb,k,name,cycle){const c0=E.normalizeCycle(cycle),S=c0.stages.length;
- const widths=[{width:15},{width:44},{width:18}];c0.stages.forEach(()=>widths.push({width:13},{width:12}));widths.push({width:18},{width:12},{width:16},{width:16},{width:16},{width:16});
+ const widths=[{width:15},{width:44},{width:18}];c0.stages.forEach(()=>widths.push({width:13},{width:12}));widths.push({width:18},{width:14},{width:14},{width:16},{width:16},{width:16},{width:16});
  const ws=wb.addWorksheet(name.slice(0,31));ws.columns=widths;
- const head=['Change','Title','Reason'];c0.stages.forEach(x=>head.push(x.name,x.name+' date'));head.push('SI','Status','Contractor','AAA assessed','Approved','Contractor less AAA');
+ const head=['Change','Title','Reason'];c0.stages.forEach(x=>head.push(x.name,x.name+' date'));head.push('SI','Stage status','Variation','Contractor','AAA assessed','Approved','Contractor less AAA');
  ws.getRow(1).values=head;hdr(ws,1);ws.views=[{state:'frozen',ySplit:1}];
- const cCont=6+2*S,cAaa=7+2*S,cApp=8+2*S,cVar=9+2*S;
+ const cCont=7+2*S,cAaa=8+2*S,cApp=9+2*S,cVar=10+2*S;
  E.logRows(k,c0).forEach((r,i)=>{const n=i+2;const vals=[r.id,r.title,r.reason];
   c0.stages.forEach(x=>{const cell=r.cells[x.id]||{};vals.push(cell.no||'',cell.date||'')});
-  vals.push(r.si.map(x=>x.no).join(', '),r.status,r.contractor==null?'':r.contractor,r.assessed,r.approved==null?'':r.approved);
+  vals.push(r.si.map(x=>x.no).join(', '),r.status,r.state==='approved'?'Approved':r.state==='closed'?'Cancelled':'Committed',r.contractor==null?'':r.contractor,r.assessed,r.approved==null?'':r.approved);
   ws.getRow(n).values=vals;
   ws.getCell(n,cVar).value=r.contractor==null?'':{formula:`${ws.getColumn(cCont).letter}${n}-${ws.getColumn(cAaa).letter}${n}`,result:r.variance};
   [cCont,cAaa,cApp,cVar].forEach(c=>nf(ws.getCell(n,c)));ws.getCell(n,2).alignment={wrapText:true}});return ws}
 async function exportLog(){const wb=new ExcelJS.Workbook(),k=K();logSheet(wb,k,'Change Log',cyc());await saveBook(wb,`${k.code} Change Log.xlsx`)}
-async function exportProjectLog(){const wb=new ExcelJS.Workbook(),p=P(),c0=E.cycleOf(p);const ws=wb.addWorksheet('Variation Summary');ws.columns=[{width:12},{width:32},{width:18},{width:18},{width:18},{width:18},{width:18},{width:18}];ws.getRow(1).values=['Package','Name','Contract sum','Omissions','Additions','Abortive','Approved + pending','Adjusted sum'];hdr(ws,1);
- p.packages.forEach((k,i)=>{const s=E.packageSummary(k,c0),n=i+2;ws.getRow(n).values=[k.code,k.name,s.contractSum,s.omissions,s.additions,s.abortive,s.cumulative,{formula:`C${n}+G${n}`,result:s.adjusted}];[3,4,5,6,7,8].forEach(c=>nf(ws.getCell(n,c)))});
+async function exportProjectLog(){const wb=new ExcelJS.Workbook(),p=P(),c0=E.cycleOf(p);const ws=wb.addWorksheet('Variation Summary');ws.columns=[{width:12},{width:32},{width:18},{width:18},{width:18},{width:18},{width:18},{width:18},{width:18},{width:18}];ws.getRow(1).values=['Package','Name','Contract sum','Omissions','Additions','Abortive','Approved (committed)','Uncommitted','Adjusted contract sum'];hdr(ws,1);
+ p.packages.forEach((k,i)=>{const s=E.packageSummary(k,c0),n=i+2;ws.getRow(n).values=[k.code,k.name,s.contractSum,s.omissions,s.additions,s.abortive,s.approved,s.uncommitted,{formula:`C${n}+G${n}+H${n}`,result:s.adjusted}];[3,4,5,6,7,8,9].forEach(c=>nf(ws.getCell(n,c)))});
  p.packages.forEach(k=>logSheet(wb,k,k.code+' Log',c0));await saveBook(wb,`${p.name} Variation Summary.xlsx`)}
 async function template(name,cols,rows){const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Sheet1');ws.getRow(1).values=cols;hdr(ws,1);ws.columns=cols.map(()=>({width:18}));(rows||[]).forEach((r,i)=>ws.getRow(i+2).values=r);await saveBook(wb,name)}
 async function readSheet(file){const wb=new ExcelJS.Workbook();await wb.xlsx.load(await file.arrayBuffer());const ws=wb.worksheets[0];const val=c=>{const v=c.value;return v&&typeof v==='object'?(v.result!==undefined?v.result:v.text||(v.richText||[]).map(t=>t.text).join('')):v};
@@ -1931,7 +1951,7 @@ const dInput=(n,l,v='',req=true,t='text')=>`<label class="field"><span>${l}</spa
 const dSel=(n,l,o,v)=>`<label class="field"><span>${l}</span><select name="vl_${n}">${o.map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('')}</select></label>`;
 function openSettings(){dialog(`<h2>AI settings</h2><p class="small muted">The free route needs no key. For the paid route, paste an API key. It stays in this browser and goes only to the AI provider. Costs depend on use: a breakdown is under one US cent; a drawing take-off costs more with page count.</p>${dInput('key','API key',getKey(),false,'password')}`,d=>{setKey(d.key.trim());toast(d.key?'API key saved in this browser.':'API key removed.')})}
 function newChange(){const k=K(),c0=cyc();dialog(`<h2>New change</h2>${dInput('title','Title')}${dSel('kind','Starts at stage',c0.stages.map(x=>x.name),c0.stages[0].name)}${dInput('no','Reference number','',false)}${dSel('reason','Reason',REASONS,'Design Change')}${dInput('reasonRef','Reason reference (letter, email or RFI)','',false)}<label class="field"><span>General description</span><textarea name="description"></textarea></label>`,d=>{const n=k.changes.length+1,id=`CE-${k.code.replace(/\W/g,'')}-${String(n).padStart(3,'0')}`.toUpperCase();const s0=c0.stages.find(x=>x.name===d.kind)||c0.stages[0];k.changes.push({id,title:d.title,description:d.description,reason:d.reason,reasonRef:d.reasonRef,discipline:'',abortive:{status:'Not applicable'},si:[],lines:[],stages:[{stageId:s0.id,kind:s0.name,no:d.no,date:new Date().toISOString().slice(0,10),status:'Draft',amount:0,approved:'',letterRef:'',deltaReason:''}]});save();go({p:view.p,k:view.k,c:id})})}
-function newVO(){const k=K();k.vos=k.vos||[];const used=new Set(k.vos.flatMap(v=>v.items.map(i=>i.changeId)));const free=k.changes.filter(c=>!used.has(c.id)&&!(c.stages||[]).some(s=>s.status==='Cancelled'));dialog('<h2>Create variation order</h2>'+dInput('no','VO number','VO-'+String(k.vos.length+1).padStart(2,'0'))+dInput('date','Date',today(),true,'date')+dInput('cpa','CPA number','',false)+'<fieldset class="stack" style="border:1px solid var(--line);max-height:280px;overflow:auto"><legend class="small">Include these changes</legend>'+free.map(c=>{const cr=(c.stages||[]).find(s=>s.kind==='CR')||{};return '<label class="row small" style="flex-wrap:nowrap;align-items:flex-start"><input type="checkbox" name="pick_'+c.id+'"><span>'+esc(cr.no||c.id)+' · '+esc(c.title.slice(0,70))+' · '+money(E.changeValue(c,k).assessed)+'</span></label>'}).join('')+'</fieldset>',d=>{const ids=Object.keys(d).filter(x=>x.startsWith('pick_')).map(x=>x.slice(5));if(!ids.length)return toast('Choose at least one change.');const vo={id:uid('v'),no:d.no,date:d.date,cpa:d.cpa,status:'Draft',items:ids.map(id=>{const c=k.changes.find(x=>x.id===id),v=E.changeValue(c,k),amt=E.round2(v.assessed-(v.analysed?v.calc.risk:0));const ap=E.approvalStage(E.cycleOf(P()));c.stages.push({stageId:ap.id,kind:ap.name,no:d.no,date:d.date,status:'Draft',amount:amt,approved:'',letterRef:'',deltaReason:v.calc.risk?'Risk allowance removed in '+d.no+', amount as agreed with the contractor':'Final assessment in '+d.no});return {changeId:id,amount:amt}})};k.vos.push(vo);view.tab='vos';save();render();toast(d.no+' created with '+ids.length+' changes.')})}
+function newVO(){const k=K();k.vos=k.vos||[];const used=new Set(k.vos.flatMap(v=>v.items.map(i=>i.changeId)));const free=k.changes.filter(c=>!used.has(c.id)&&!(c.stages||[]).some(s=>s.status==='Cancelled'));dialog('<h2>Create variation order</h2>'+dInput('no','VO number','VO-'+String(k.vos.length+1).padStart(2,'0'))+dInput('date','Date',today(),true,'date')+dInput('cpa','CPA number','',false)+'<fieldset class="stack" style="border:1px solid var(--line);max-height:280px;overflow:auto"><legend class="small">Include these changes</legend>'+free.map(c=>{const cr=(c.stages||[])[0]||{};return '<label class="row small" style="flex-wrap:nowrap;align-items:flex-start"><input type="checkbox" name="pick_'+c.id+'"><span>'+esc(cr.no||c.id)+' · '+esc(c.title.slice(0,70))+' · '+money(E.changeValue(c,k,cyc()).assessed)+'</span></label>'}).join('')+'</fieldset>',d=>{const ids=Object.keys(d).filter(x=>x.startsWith('pick_')).map(x=>x.slice(5));if(!ids.length)return toast('Choose at least one change.');const vo={id:uid('v'),no:d.no,date:d.date,cpa:d.cpa,status:'Draft',items:ids.map(id=>{const c=k.changes.find(x=>x.id===id),v=E.changeValue(c,k,cyc()),amt=E.round2(v.assessed-(v.analysed?v.calc.risk:0));const ap=E.approvalStage(E.cycleOf(P()));c.stages.push({stageId:ap.id,kind:ap.name,no:d.no,date:d.date,status:'Draft',amount:amt,approved:'',letterRef:'',deltaReason:v.calc.risk?'Risk allowance removed in '+d.no+', amount as agreed with the contractor':'Final assessment in '+d.no});return {changeId:id,amount:amt}})};k.vos.push(vo);view.tab='vos';save();render();toast(d.no+' created with '+ids.length+' changes.')})}
 function convertStage(){const k=K(),c=C(),c0=cyc(),net=E.computeChange(c,k).net,last=E.latestStage(c)||{},moved=E.round2(net-E.num(last.amount));
  const lastId=last.stageId||(c0.stages.find(x=>x.name===last.kind)||{}).id;
  const next=E.nextStage(c0,lastId)||E.approvalStage(c0);
