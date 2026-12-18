@@ -43,6 +43,109 @@
     }).join('');
   }
 
+  // Every change in this project, in package then reference order. Used by the page and both downloads.
+  function registerRows(project) {
+    const cyc = E.cycleOf(project), out = [];
+    (project.packages || []).forEach(k => (k.changes || []).forEach(c => {
+      const v = E.changeValue(c, k, cyc);
+      const latest = E.latestStage(c) || {};
+      const stages = c.stages || [];
+      out.push({ id: c.id, title: c.title, pkg: k.code, pkgName: k.name, stage: latest.kind || '-', status: latest.status || '-', assessed: v.assessed, approved: v.approved, closed: v.closed, date: (stages.slice(-1)[0] || {}).date || '' });
+    }));
+    return out;
+  }
+
+  function saveBlob(name, blob) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  const safeName = (p) => String(p && p.name || 'project').replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60).trim();
+
+  async function downloadRegister(project) {
+    if (!project) throw new Error('The project is not loaded yet.');
+    const cyc = E.cycleOf(project), cur = project.currency || '';
+    const rows = registerRows(project);
+    const proc = E.procedureSummary(project);
+    const sums = (project.packages || []).map(k => E.packageSummary(k, cyc));
+    const total = f => sums.reduce((a, s) => a + s[f], 0);
+    const name = safeName(project) + ' - variation register';
+
+    if (!window.ExcelJS) {
+      const head = ['Reference', 'Description', 'Package', 'Stage', 'Status', 'Date', 'Assessed (' + cur + ')', 'Approved (' + cur + ')'];
+      const csv = [head.join(',')].concat(rows.map(r => [r.id, r.title, r.pkg, r.stage, r.status, r.date, r.assessed, r.approved == null ? '' : r.approved].map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(','))).join('\r\n');
+      saveBlob(name + '.csv', new Blob([csv], { type: 'text/csv' }));
+      return;
+    }
+
+    const wb = new window.ExcelJS.Workbook();
+    wb.creator = 'VariLink';
+    const ws = wb.addWorksheet('Variation register');
+    ws.columns = [{ width: 16 }, { width: 58 }, { width: 12 }, { width: 18 }, { width: 18 }, { width: 12 }, { width: 18 }, { width: 18 }];
+    ws.getCell('A1').value = project.name; ws.getCell('A1').font = { bold: true, size: 14 };
+    ws.getCell('A2').value = 'Variation register';
+    ws.getCell('A3').value = (project.client || '') + (project.contract && project.contract.no ? '  ·  Contract ' + project.contract.no : '');
+    ws.getCell('A4').value = 'Procedure: ' + cyc.stages.map(s => s.name).join(' > ');
+    ws.getCell('A5').value = 'Report date: ' + new Date().toISOString().slice(0, 10);
+    const headRow = ws.getRow(7);
+    headRow.values = ['Reference', 'Description', 'Package', 'Stage', 'Status', 'Date', 'Assessed (' + cur + ')', 'Approved (' + cur + ')'];
+    headRow.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14212B' } }; c.alignment = { vertical: 'middle', wrapText: true }; });
+    rows.forEach((r, i) => {
+      const row = ws.getRow(8 + i);
+      row.values = [r.id, r.title, r.pkg, r.stage, r.status, r.date, r.assessed, r.approved == null ? '' : r.approved];
+      [7, 8].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+      row.getCell(2).alignment = { wrapText: true, vertical: 'top' };
+    });
+    const totRow = ws.getRow(9 + rows.length);
+    totRow.values = ['', 'Total', '', '', '', '', { formula: 'SUM(G8:G' + (7 + rows.length) + ')', result: Math.round(total('approved') + total('pending')) }, { formula: 'SUM(H8:H' + (7 + rows.length) + ')', result: Math.round(total('approved')) }];
+    totRow.font = { bold: true };
+    [7, 8].forEach(c => totRow.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+
+    const sm = wb.addWorksheet('Procedure summary');
+    sm.columns = [{ width: 24 }, { width: 12 }, { width: 18 }, { width: 18 }];
+    sm.getCell('A1').value = project.name + ' - procedure summary'; sm.getCell('A1').font = { bold: true, size: 13 };
+    const sh = sm.getRow(3); sh.values = ['Stage', 'Changes', 'Pending (' + cur + ')', 'Approved (' + cur + ')'];
+    sh.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14212B' } }; });
+    proc.rows.forEach((r, i) => { const row = sm.getRow(4 + i); row.values = [r.name, r.count, r.pending, r.approved]; [3, 4].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0'); });
+    const st = sm.getRow(5 + proc.rows.length);
+    st.values = ['Total', rows.filter(r => !r.closed).length, Math.round(total('pending')), Math.round(total('approved'))];
+    st.font = { bold: true };
+    [3, 4].forEach(c => st.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+
+    const buf = await wb.xlsx.writeBuffer();
+    saveBlob(name + '.xlsx', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  }
+
+  function loadScript(src) {
+    return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Could not load ' + src)); document.head.append(s); });
+  }
+  async function ensurePdfLibs() {
+    if (!window.html2canvas) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+    if (!(window.jspdf && window.jspdf.jsPDF)) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+    if (!window.html2canvas || !(window.jspdf && window.jspdf.jsPDF)) throw new Error('The PDF libraries did not load.');
+  }
+
+  async function downloadPdf(project) {
+    if (!project) throw new Error('The project is not loaded yet.');
+    const el = document.querySelector('.report');
+    if (!el) throw new Error('The report is not on screen.');
+    await ensurePdfLibs();
+    const canvas = await window.html2canvas(el, { scale: 2, backgroundColor: '#ffffff', useCORS: true, windowWidth: el.scrollWidth });
+    const pdf = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', orientation: 'portrait' });
+    const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight(), margin = 20;
+    const imgW = pw - margin * 2, imgH = canvas.height * (imgW / canvas.width);
+    const img = canvas.toDataURL('image/jpeg', 0.94);
+    const pageH = ph - margin * 2;
+    let offset = 0, page = 0;
+    while (offset < imgH - 1 && page < 40) {
+      if (page > 0) pdf.addPage();
+      pdf.addImage(img, 'JPEG', margin, margin - offset, imgW, imgH);
+      offset += pageH; page++;
+    }
+    pdf.save(safeName(project) + ' - variation report.pdf');
+  }
+
   function html(project, opts) {
     opts = opts || {};
     const cyc = E.cycleOf(project);
@@ -58,12 +161,7 @@
     const contract = project.contract || {};
     const date = opts.date || new Date().toISOString().slice(0, 10);
 
-    const regRows = [];
-    (project.packages || []).forEach(k => (k.changes || []).forEach(c => {
-      const v = E.changeValue(c, k, cyc);
-      const latest = E.latestStage(c) || {};
-      regRows.push({ id: c.id, title: c.title, pkg: k.code, stage: latest.kind || '-', status: latest.status || '-', assessed: v.assessed, approved: v.approved, closed: v.closed, date: (c.stages || []).slice(-1)[0] && (c.stages || []).slice(-1)[0].date || '' });
-    }));
+    const regRows = registerRows(project);
 
     const stageCols = proc.rows.map((r, i) => ({ label: r.name, value: r.count, display: String(r.count), color: ['#0a56a0', '#3b7fc4', '#7aa9d8', '#b3cde8'][i % 4], sub: r.count === 1 ? 'change' : 'changes' }));
 
@@ -179,5 +277,5 @@
 </div>`;
   }
 
-  window.Report = { html };
+  window.Report = { html, registerRows, downloadRegister, downloadPdf };
 })();

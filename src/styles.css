@@ -146,7 +146,13 @@ label.primary-l{background:var(--accent);border-color:var(--accent);color:var(--
 .legend{display:flex;gap:16px;font-size:12px;color:#566571;margin-top:10px}
 .legend i{display:inline-block;width:10px;height:10px;margin-right:5px}
 .lg-a{background:#17703c}.lg-p{background:#d19a2e}.lg-n{background:#b3261e}
-body.report-mode .crumbs,body.report-mode .modebar{display:none}
+body.report-mode .top,body.locked .top{display:none}
+.gate{display:grid;place-items:center;min-height:64vh;padding:20px 0}
+.gate-card{background:var(--sheet);border:2px solid var(--ink);padding:26px;width:min(420px,100%);display:grid;gap:12px}
+.gate-brand{font:700 26px var(--head);letter-spacing:.02em}
+.gate-brand span{color:var(--accent)}
+.gate-card form{display:flex;gap:8px}
+.gate-card input{flex:1}
 .rep-foot{border-top:1px solid #d3dbdc;padding-top:12px;font-size:11px;color:#8a97a0;display:grid;gap:4px}
 .report-bar{max-width:1000px;margin:0 auto;background:var(--sheet);border:1px solid var(--line);padding:8px 12px}
 @media print{

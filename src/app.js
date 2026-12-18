@@ -25,7 +25,29 @@ function fromHash(){if(/^#r-/.test(location.hash||'')){const id=location.hash.sl
 
 /* ---------- views ---------- */
 function crumbs(){const p=P(),k=K(),c=C();const b=[];b.push(`<button data-go="home">Projects</button>`);if(p)b.push(`/ <button data-go="p">${esc(p.name)}</button>`);if(k)b.push(`/ <button data-go="k">${esc(k.code)}</button>`);if(c)b.push(`/ <span>${esc(c.id)}</span>`);return b.join(' ')}
+const GATE_CODE=(window.VARILINK_CONFIG||{}).accessCode||'';
+const GATE_KEY='varilink-gate-ok';
+function gateOpen(){try{return localStorage.getItem(GATE_KEY)==='1'}catch(e){return false}}
+function gateLocked(){return !!GATE_CODE&&!gateOpen()&&!view.report}
+function renderGate(msg){
+  document.body.classList.remove('report-mode');document.body.classList.add('locked');
+  const mb=document.getElementById('modebar');if(mb)mb.innerHTML='';
+  $('#crumbs').innerHTML='';
+  $('#main').innerHTML=`<div class="gate"><div class="gate-card">
+    <div class="gate-brand">Vari<span>Link</span></div>
+    <h1>Company access</h1>
+    <p class="muted">Enter the access code to open the projects.</p>
+    <form id="gate-form"><input id="gate-code" type="password" autocomplete="off" aria-label="Access code" placeholder="Access code" required><button class="btn primary" type="submit">Open</button></form>
+    ${msg?`<div class="alert error">${esc(msg)}</div>`:''}
+  </div></div>`;
+  const f=document.getElementById('gate-form');
+  if(f)f.addEventListener('submit',e=>{e.preventDefault();const v=(document.getElementById('gate-code').value||'').trim();
+    if(v.toUpperCase()===GATE_CODE.toUpperCase()){try{localStorage.setItem(GATE_KEY,'1')}catch(x){}startStore();render()}
+    else renderGate('That code is not recognised.')});
+}
 function render(){
+  if(gateLocked()){renderGate();return}
+  document.body.classList.remove('locked');
   const mb=document.getElementById('modebar');if(mb)mb.innerHTML=modeBar();
   const m=$('#main');
   document.body.classList.toggle('report-mode',!!view.report);
@@ -52,7 +74,7 @@ function reportLink(id){const u=new URL(location.href);u.hash='r-'+id;return u.t
 function reportView(){
  if(!reportData)return `<div class="sheet stack"><h2>Opening the owner report</h2><p class="muted">Reading the project record from the shared store.</p></div>`;
  if(reportData.error)return `<div class="sheet stack"><h2>Report unavailable</h2><p>${esc(reportData.error)}</p><p class="small muted">The report is read-only and reads the shared record, so it needs that record to be reachable. Try again in a moment.</p></div>`;
- return `<div class="report-bar no-print"><div class="row between"><span class="small muted">Read-only report · ${reportData.mode==='shared'?'read from the shared record':'read from this browser (shared record unreachable)'}</span><div class="row"><button class="btn" data-act="printReport">Print or save as PDF</button><button class="btn ghost" data-go="home">Open the app</button></div></div></div>`+window.Report.html(reportData.project,{date:new Date().toISOString().slice(0,10)});
+ return `<div class="report-bar no-print"><div class="row between"><span class="small muted">Read-only report · ${reportData.mode==='shared'?'read from the shared record':'read from this browser (shared record unreachable)'}</span><div class="row"><button class="btn primary" data-act="downloadPdf">Download PDF</button><button class="btn" data-act="downloadRegister">Download register (Excel)</button><button class="btn ghost" data-act="printReport">Print</button></div></div></div>`+window.Report.html(reportData.project,{date:new Date().toISOString().slice(0,10)});
 }
 async function loadReport(id){reportData=null;render();if(!storeReady)await new Promise(r=>storeWaiters.push(r));const r=await window.Store.fetchProject(id);reportData=r?{project:r.project,mode:r.mode}:{error:'No project with this reference was found in the shared record.'};render()}
 function homeView(){return `<div class="row between"><div class="stack" style="gap:4px"><h1>Variation and change management</h1><p class="muted">From the first instruction to the approved variation: one record, priced by your contract rules.</p></div>
@@ -449,6 +471,8 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button,tr.
  if(d.act==='openReport'){if(location.hash==='#r-'+view.p)fromHash();else location.hash='r-'+view.p;return}
  if(d.act==='copyReport'){const u=reportLink(P().id);try{await navigator.clipboard.writeText(u);toast('Owner report link copied.')}catch(e){toast(u)}return}
  if(d.act==='printReport'){window.print();return}
+ if(d.act==='downloadPdf'){try{await window.Report.downloadPdf(reportData&&reportData.project)}catch(e){toast(e.message||'The PDF could not be built.');window.print()}return}
+ if(d.act==='downloadRegister'){try{await window.Report.downloadRegister(reportData&&reportData.project)}catch(e){toast(e.message||'The register could not be built.')}return}
  if(d.act==='projectSettings'){return projectSettingsDialog()}
  if(d.act==='addMs'){P().milestones=P().milestones||[];P().milestones.push({name:'',date:'',status:'Planned',amount:0});save();return render()}
  if(d.delMs){P().milestones.splice(+d.delMs,1);save();return render()}
@@ -496,8 +520,12 @@ window.addEventListener('hashchange',()=>{const b=JSON.stringify(view);fromHash(
 document.addEventListener('input',e=>{const m=(e.target.id||'').match(/^ai-reply-(.+)/);if(m)aiText[m[1]]=e.target.value});
 document.addEventListener('paste',e=>{const m=(e.target.id||'').match(/^ai-reply-(.+)/);if(m)setTimeout(()=>{if(/\{[\s\S]*\}/.test(e.target.value))aiApply(m[1])},0)});
 $('#brand').addEventListener('click',()=>go({}));
-window.Store.onChange(()=>{state=window.Store.data;render()});
+let storeStarted=false;
+function startStore(){if(storeStarted)return;storeStarted=true;
+ window.Store.init().then(()=>{state=window.Store.data;storeReady=true;storeWaiters.splice(0).forEach(r=>r());if(view.report)loadReport(view.report);else render()})}
+window.Store.onChange(()=>{state=window.Store.data;if(gateLocked())return;render()});
 fromHash();
-render();
-window.Store.init().then(()=>{state=window.Store.data;storeReady=true;storeWaiters.splice(0).forEach(r=>r());if(view.report)loadReport(view.report);else render()});
+if(view.report){startStore();render()}
+else if(gateLocked()){renderGate()}
+else{startStore();render()}
 })();
