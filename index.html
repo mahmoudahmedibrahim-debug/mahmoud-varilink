@@ -552,7 +552,23 @@ window.VARILINK_CONFIG = {
     throw new Error('No valid JSON found in the reply.');
   }
 
-  const api = { round2, num, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, changeState, onStage, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
+  // Append priced BOQ items to an existing list. A code that already exists gets /2, /3, ... so nothing collides.
+  function mergeBoq(existing, incoming) {
+    const items = (existing || []).slice();
+    const seen = new Set(items.map(b => String(b && b.code)));
+    let added = 0;
+    (incoming || []).forEach(it => {
+      if (!it) return;
+      let code = String(it.code == null || it.code === '' ? 'X' : it.code);
+      if (seen.has(code)) { let n = 2; while (seen.has(code + '/' + n)) n++; code = code + '/' + n; }
+      seen.add(code);
+      items.push({ ...it, code });
+      added++;
+    });
+    return { items, added, count: items.length };
+  }
+
+  const api = { round2, num, mergeBoq, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, changeState, onStage, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
     DEFAULT_STAGES, DEFAULT_STATUSES, PRESETS, normalizeCycle, cycleOf, stageById, stageName, stageIndex, stageOf, nextStage, requestStage, approvalStage, procedureSummary };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -1682,7 +1698,7 @@ function contractTab(){const k=K(),c=k.contract;const yn=['Yes','No'];
  ${DOC_SLOTS.map(slot=>{const list=k.docs.filter(d=>d.category===slot);return (list.length?list:[null]).map(d=>`<tr><td>${esc(slot)}</td>${d?`<td>${esc(d.name)}</td><td>${esc(d.rev)}</td><td>${esc(d.date)}</td><td><button class="ghost btn" data-del-doc="${esc(k.docs.indexOf(d))}">Remove</button></td>`:`<td class="muted">Not registered</td><td></td><td></td><td></td>`}</tr>`).join('')+`<tr><td></td><td colspan="4"><label class="btn">Add file<input type="file" hidden data-doc="${esc(slot)}"></label></td></tr>`}).join('')}
  </tbody></table></div></div>`}
 function boqTab(){const k=K(),total=k.boq.reduce((a,b)=>a+E.num(b.qty)*E.num(b.rate),0);
- return `<div class="row"><label class="btn primary-l">Upload BOQ<input type="file" accept=".xlsx,.xls" hidden multiple data-act="smart" data-hint="boq"></label><button class="btn" data-act="tplBoq">Download BOQ template</button><button class="btn" data-act="addBoq">Add item</button></div>
+ return `<div class="row"><label class="btn primary-l">Upload BOQ<input type="file" accept=".xlsx,.xls" hidden multiple data-act="smart" data-hint="boq"></label><label class="btn">Add to existing BOQ<input type="file" accept=".xlsx,.xls" hidden multiple data-act="smart" data-hint="boqadd"></label><button class="btn" data-act="tplBoq">Download BOQ template</button><button class="btn" data-act="addBoq">Add item</button></div><p class="small muted">Upload BOQ replaces this package's items. Add to existing BOQ keeps them and appends the file's items.</p>
  <div class="scroll"><table><thead><tr><th>Code</th><th style="min-width:280px">Description</th><th>Unit</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th><th>Discipline</th><th></th></tr></thead><tbody>
  ${k.boq.map((b,i)=>`<tr><td><input aria-label="Code" data-bind="boq.${i}.code" value="${esc(b.code)}"></td><td><input aria-label="Description" data-bind="boq.${i}.desc" value="${esc(b.desc)}"></td><td><input aria-label="Unit" data-bind="boq.${i}.unit" value="${esc(b.unit)}" style="width:64px"></td><td><input aria-label="Quantity" class="num" type="number" data-bind="boq.${i}.qty" value="${esc(b.qty)}" style="width:100px"></td><td><input aria-label="Rate" class="num" type="number" data-bind="boq.${i}.rate" value="${esc(b.rate)}" style="width:100px"></td><td class="num">${money(E.num(b.qty)*E.num(b.rate))}</td><td><input aria-label="Discipline" data-bind="boq.${i}.discipline" value="${esc(b.discipline)}" style="width:110px"></td><td><button class="ghost btn" data-del-boq="${i}">Remove</button></td></tr>`).join('')}
  <tr class="total"><td colspan="5">Total</td><td class="num">${money(total)}</td><td colspan="2"></td></tr></tbody></table></div>`}
@@ -1799,7 +1815,7 @@ async function smartOne(file,hint){const ext=(file.name.split('.').pop()||'').to
   const list=Object.keys(opts).filter(o=>(o==='cr'?g.kind==='cr':o==='takeoff'?!!Rd.parseTakeoff(book):o==='assessment'?(c&&boq.items.length):boq.items.length));
   const d=await ask('<h2>'+esc(file.name)+'</h2>'+info+'<label class="field"><span>Use this file as</span><select name="vl_as">'+list.map(o=>'<option value="'+o+'" '+(o===kind?'selected':'')+'>'+opts[o]+'</option>').join('')+'</select></label>');if(!d)return;const as=d.as;
   if(as==='cr'){const lg=Rd.formLogos(XLSX,buf),pr=P();if(lg.left||lg.center){pr.logos={left:lg.left||(pr.logos||{}).left,center:lg.center||(pr.logos||{}).center}}return applyCR(g.cr,file)}
-  if(as==='boq'){k.boq=boq.items;k.docs.push({category:'Stamped BOQ',name:file.name,rev:'',date:today()});view.tab='boq';save();render();return toast(boq.items.length+' BOQ items loaded.')}
+  if(as==='boq'){if(hint==='boqadd'){const before=k.boq.length;const m=E.mergeBoq(k.boq,boq.items);k.boq=m.items;k.docs.push({category:'Stamped BOQ',name:file.name,rev:'',date:today()});view.tab='boq';save();render();return toast(m.added+' items added from '+file.name+'. The package now has '+m.count+' BOQ items (was '+before+').')}k.boq=boq.items;k.docs.push({category:'Stamped BOQ',name:file.name,rev:'',date:today()});view.tab='boq';save();render();return toast(boq.items.length+' BOQ items loaded.')}
   if(as==='takeoff'){takeoffRows=E.compareTakeoff(Rd.parseTakeoff(book),k);view.tab='scope';return render()}
   if(as==='assessment'){const key=await putFile(c.id+'/assessment/'+file.name,file);return applyAssessment(boq.items.map(b=>({item:b.code,desc:b.desc,unit:b.unit,qty:b.qty,rate:b.rate,amount:b.qty*b.rate})),file.name,key)}
   return}
