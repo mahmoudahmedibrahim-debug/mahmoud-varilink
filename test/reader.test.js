@@ -53,7 +53,8 @@ test('wide sheets keep columns past 40, so a far-right rate column is read',()=>
   const cells={'R0C1':{t:'s',v:'Item'},'R0C2':{t:'s',v:'Description'},'R0C4':{t:'s',v:'Unit'},'R0C5':{t:'s',v:'Qty'},'R0C45':{t:'s',v:'Unit Rate'},'R0C50':{t:'s',v:'Price'},
     'R1C1':{t:'n',v:1},'R1C2':{t:'s',v:'Sewer line 200 mm'},'R1C4':{t:'s',v:'m'},'R1C5':{t:'n',v:120},'R1C45':{t:'n',v:450},'R1C50':{t:'n',v:54000}};
   const XLSX={read:()=>({SheetNames:['BOQ'],Sheets:{BOQ:Object.assign({'!ref':'A1:AY2'},cells)},Workbook:{Sheets:[{}]}}),
-    utils:{decode_range:()=>({s:{r:0,c:0},e:{r:1,c:50}}),encode_cell:({r,c})=>`R${r}C${c}`}};
+    utils:{decode_range:()=>({s:{r:0,c:0},e:{r:1,c:50}}),encode_cell:({r,c})=>`R${r}C${c}`,
+      decode_cell:a=>{const m=/^R(\d+)C(\d+)$/.exec(a);return m?{r:+m[1],c:+m[2]}:null}}};
   const book=R.bookFrom(XLSX,new Uint8Array([0]),'wide.xlsx');
   const t=R.parseTable(book.sheets[0]);
   assert.ok(t,'table not found on a wide sheet');
@@ -183,4 +184,39 @@ test('an IPC with no scope rows and no Grand Summary still produces usable codes
   assert.match(r.items[0].code,/^BOQ-31-01$/);
   assert.equal(r.items[0].scope,'');
   assert.match(r.items[0].division,/Division 31/);
+});
+
+// Certificates that carry one sheet per villa type.
+test('an IPC with a sheet per villa type aggregates every sheet and prefixes the codes',()=>{
+  const villa=(name,typeTotal)=>{
+    const blank=()=>new Array(20).fill(null);
+    const h1=blank();h1[0]='Item';h1[1]='Description';h1[2]='Contract';h1[10]='Quantity';h1[14]='Fixation';
+    const h2=blank();h2[2]='Unit';h2[3]='BOQ Quantity';h2[4]='No. of Villas';h2[5]='Total Quantity';h2[6]='Unit Rate';h2[7]='Total';h2[14]='Weight';
+    const r=v=>{const x=blank();Object.keys(v).forEach(k=>x[+k]=v[k]);return x};
+    return [[],[],['Project :','Demo'],[],blank(),h1,h2,
+      r({1:'VILLA TYPE : '+name,7:typeTotal}),
+      r({1:'DIVISION 3 : CONCRETE',7:typeTotal}),
+      r({1:'Section 033000 Cast-In-Place Concrete'}),
+      r({0:1,1:'Blinding layer',2:'m3',3:18,4:10,5:180,6:5222.54777,7:940058.598672}),
+      r({1:'Formwork',14:0.35,15:0.35}),
+      r({1:'Concrete pouring',14:0.6,15:0.6}),
+      r({0:2,1:'PC footings',2:'m3',3:37,4:10,5:370,6:5222.54777,7:1932342.675048}),
+      r({1:'Cube tests',14:0.05,15:0.05})];
+  };
+  const gs=[['Item','Description','Contract'],[null,null,'Amount'],[null,'Parcel 01 Villas'],[1,'VILLA T06','No.',2,1000,2000],[null,'Sub-Total for Basic Scope',null,null,null,2000]];
+  const book={name:'ATRIUM - PKG#01 - IPC#10.xlsx',sheets:[
+    sheet('Cover',[['Contract Ref. :','PKG#01'],['Contractor :','Atrium']]),
+    sheet('Grand Summary',gs),
+    sheet('T06',villa('T06',2872401.27)),
+    sheet('V02A',villa('V02A',2872401.27))]};
+  const r=R.parseIPC(book);
+  assert.ok(r);
+  assert.equal(r.sheets.length,2,'both villa sheets should be read');
+  assert.equal(r.count,4);
+  assert.equal(r.stats.fixation,6);
+  assert.deepEqual(r.items.map(i=>i.code),['T06-3-01','T06-3-02','V02A-3-01','V02A-3-02']);
+  assert.equal(r.items[0].qty,180,'total quantity across villas is used, not the per-villa quantity');
+  assert.equal(r.items[0].rate,5222.54777);
+  assert.equal(r.items[0].amount,940058.598672);
+  assert.equal(r.contractSum,2000);
 });
