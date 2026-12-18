@@ -1350,22 +1350,42 @@ window.sampleState = function () {
     if (!window.html2canvas || !(window.jspdf && window.jspdf.jsPDF)) throw new Error('The PDF libraries did not load.');
   }
 
+  // Each block is laid out as its own image; a block starts a new page when it does not fit,
+  // and only a block taller than a page is sliced, so tables are not cut in half mid-row where avoidable.
   async function downloadPdf(project) {
     if (!project) throw new Error('The project is not loaded yet.');
     const el = document.querySelector('.report');
     if (!el) throw new Error('The report is not on screen.');
     await ensurePdfLibs();
-    const canvas = await window.html2canvas(el, { scale: 2, backgroundColor: '#ffffff', useCORS: true, windowWidth: el.scrollWidth });
+    const blocks = [...el.querySelectorAll('[data-block]')];
     const pdf = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', orientation: 'portrait' });
-    const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight(), margin = 20;
-    const imgW = pw - margin * 2, imgH = canvas.height * (imgW / canvas.width);
-    const img = canvas.toDataURL('image/jpeg', 0.94);
-    const pageH = ph - margin * 2;
-    let offset = 0, page = 0;
-    while (offset < imgH - 1 && page < 40) {
-      if (page > 0) pdf.addPage();
-      pdf.addImage(img, 'JPEG', margin, margin - offset, imgW, imgH);
-      offset += pageH; page++;
+    const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight();
+    const margin = 20, imgW = pw - margin * 2, pageH = ph - margin * 2;
+    let cursor = margin, pages = 0;
+
+    const shoot = (node) => window.html2canvas(node, { scale: 2, backgroundColor: '#ffffff', useCORS: true, windowWidth: el.scrollWidth });
+
+    for (const block of blocks) {
+      const canvas = await shoot(block);
+      if (!canvas.width || !canvas.height) continue;
+      const imgH = canvas.height * (imgW / canvas.width);
+      if (imgH <= pageH) {
+        if (cursor + imgH > ph - margin) { pdf.addPage(); cursor = margin; pages++; }
+        pdf.addImage(canvas.toDataURL('image/jpeg', 0.9), 'JPEG', margin, cursor, imgW, imgH);
+        cursor += imgH + 10;
+      } else {
+        const slicePx = Math.floor(canvas.width * (pageH / imgW));
+        for (let y = 0; y < canvas.height; y += slicePx) {
+          const h = Math.min(slicePx, canvas.height - y);
+          const part = document.createElement('canvas');
+          part.width = canvas.width; part.height = h;
+          part.getContext('2d').drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
+          const hh = h * (imgW / canvas.width);
+          if (pages > 0) { pdf.addPage(); }
+          pdf.addImage(part.toDataURL('image/jpeg', 0.9), 'JPEG', margin, margin, imgW, hh);
+          pages++; cursor = margin + hh + 10;
+        }
+      }
     }
     pdf.save(safeName(project) + ' - variation report.pdf');
   }
@@ -1385,7 +1405,9 @@ window.sampleState = function () {
     const contract = project.contract || {};
     const date = opts.date || new Date().toISOString().slice(0, 10);
 
-    const regRows = registerRows(project);
+    const allRows = registerRows(project);
+    const REGISTER_CAP = 120;
+    const regRows = allRows.slice(0, REGISTER_CAP);
 
     const stageCols = proc.rows.map((r, i) => ({ label: r.name, value: r.count, display: String(r.count), color: ['#0a56a0', '#3b7fc4', '#7aa9d8', '#b3cde8'][i % 4], sub: r.count === 1 ? 'change' : 'changes' }));
 
@@ -1397,6 +1419,7 @@ window.sampleState = function () {
     ].map(t => `<div class="tile ${t.tone || ''}"><span class="tile-k">${esc(t.k)}</span><span class="tile-v">${esc(cur + ' ' + t.v)}</span><span class="tile-s">${esc(t.s)}</span></div>`).join('');
 
     return `<div class="report">
+  <div class="rep-block" data-block>
   <header class="rep-top">
     <div class="rep-brand">Vari<span>Link</span><em>Variation and change management</em></div>
     <div class="rep-stamp"><span>Report date</span><strong>${esc(date)}</strong></div>
@@ -1410,8 +1433,9 @@ window.sampleState = function () {
   </section>
 
   <section class="rep-tiles">${tiles}</section>
+  </div>
 
-  <section class="rep-sec">
+  <section class="rep-sec" data-block>
     <h2><span>1</span> Procedure summary</h2>
     <p class="rep-note">Where every change on this project stands today, by the stages this project runs.</p>
     <div class="rep-split">
@@ -1419,14 +1443,14 @@ window.sampleState = function () {
         <thead><tr><th>Stage</th><th class="num">Changes</th><th class="num">Pending</th><th class="num">Approved</th></tr></thead>
         <tbody>
           ${proc.rows.map(r => `<tr><td><strong>${esc(r.name)}</strong></td><td class="num">${r.count}</td><td class="num ${r.pending < 0 ? 'neg' : ''}">${money(r.pending)}</td><td class="num ${r.approved < 0 ? 'neg' : ''}">${money(r.approved)}</td></tr>`).join('')}
-          <tr class="total"><td>Total</td><td class="num">${regRows.filter(r => !r.closed).length}</td><td class="num">${money(pending)}</td><td class="num">${money(approved)}</td></tr>
+          <tr class="total"><td>Total</td><td class="num">${allRows.filter(r => !r.closed).length}</td><td class="num">${money(pending)}</td><td class="num">${money(approved)}</td></tr>
         </tbody>
       </table>
       <div class="rep-chart">${colChart(stageCols, 210)}</div>
     </div>
   </section>
 
-  <section class="rep-sec">
+  <section class="rep-sec" data-block>
     <h2><span>2</span> Contract sum movement</h2>
     <p class="rep-note">The contract sum, the variations approved to date, the amount committed but still to be approved, and the resulting adjusted contract sum. A negative committed figure means the variations awaiting approval are net omissions.</p>
     <div class="rep-chart wide">${colChart([
@@ -1445,7 +1469,7 @@ window.sampleState = function () {
     </table>
   </section>
 
-  <section class="rep-sec">
+  <section class="rep-sec" data-block>
     <h2><span>3</span> By package</h2>
     <div class="rep-chart wide">${stackedRows(sums.map(({ k, s }) => ({ label: k.code + ' ' + k.name, approved: s.approved, pending: s.pending, display: (s.approved + s.pending >= 0 ? '+' : '') + money(s.approved + s.pending) })))}
       <div class="legend"><span><i class="lg-a"></i>Approved</span><span><i class="lg-p"></i>Committed, pending</span><span><i class="lg-n"></i>Net omission</span></div>
@@ -1459,7 +1483,7 @@ window.sampleState = function () {
     </table>
   </section>
 
-  <section class="rep-sec">
+  <section class="rep-sec" data-block>
     <h2><span>4</span> Variation register</h2>
     <table class="rep-table">
       <thead><tr><th>Reference</th><th>Description</th><th>Package</th><th>Stage</th><th>Status</th><th class="num">Assessed</th><th class="num">Approved</th></tr></thead>
@@ -1467,9 +1491,10 @@ window.sampleState = function () {
         ${regRows.map(r => `<tr class="${r.closed ? 'closed' : ''}"><td class="mono">${esc(r.id)}</td><td>${esc(r.title)}</td><td>${esc(r.pkg)}</td><td>${esc(r.stage)}</td><td>${esc(r.status)}</td><td class="num ${r.assessed < 0 ? 'neg' : ''}">${money(r.assessed)}</td><td class="num">${r.approved == null ? '&ndash;' : money(r.approved)}</td></tr>`).join('') || '<tr><td colspan="7">No variations recorded.</td></tr>'}
       </tbody>
     </table>
+    ${allRows.length > REGISTER_CAP ? `<p class="rep-note">Showing the first ${REGISTER_CAP} of ${allRows.length} changes. The full register for this project is in the Excel download.</p>` : ''}
   </section>
 
-  <section class="rep-sec">
+  <section class="rep-sec" data-block>
     <h2><span>5</span> Contract data and milestones</h2>
     <div class="rep-split">
       <table class="rep-table tight">
@@ -1494,7 +1519,7 @@ window.sampleState = function () {
     ${contract.notes ? `<p class="rep-note">${esc(contract.notes)}</p>` : ''}
   </section>
 
-  <footer class="rep-foot">
+  <footer class="rep-foot" data-block>
     <p>This report is read-only and is generated from the live project record. Amounts are exclusive of VAT unless the contract states otherwise. Committed amounts are the assessed value of variations not yet approved and may change.</p>
     <p>Generated ${esc(date)} · VariLink</p>
   </footer>
