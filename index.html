@@ -1970,7 +1970,8 @@ async function appendBoqs(files){
   }catch(e){failed.push(f.name)}
  }
  save();render();
- toast(ok+' file'+(ok===1?'':'s')+' merged, '+added+' item'+(added===1?'':'s')+' added. The package now holds '+k.boq.length+' BOQ items.'+(failed.length?'. Not read: '+failed.join(', '):''));
+ if(!ok)return toast('No BOQ items found in '+failed.join(', ')+'. Nothing was added.');
+ toast(ok+' file'+(ok===1?'':'s')+' merged, '+added+' item'+(added===1?'':'s')+' added. The package now holds '+k.boq.length+' BOQ items.'+(failed.length?' Not read: '+failed.join(', '):''));
 }
 async function smartOne(file,hint){const ext=(file.name.split('.').pop()||'').toLowerCase(),k=K(),c=C(),buf=await file.arrayBuffer();
  if(ext==='msg'){const m=Rd.msgFrom(XLSX,buf);if(!c){if(!k)return toast('Open a package first.');const r=await addLibrary(file,'Queries');view.tab='contract';render();return toast('Saved as a query with '+r.chunks+' sections.')}await addDoc(file,'Email',{subject:m.subject,from:m.from,note:m.body});view.tab='docs';render();return toast('Email saved with this change.')}
