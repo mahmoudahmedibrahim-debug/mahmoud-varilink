@@ -11,7 +11,13 @@ Built for the AAA Cost Code AI Challenge 2026.
 
 **2. A procedure cycle per project.** Not every contract runs DCR, then CR, then VO. At project creation you set the stage names and their order, and the app uses those names everywhere: the workflow, the statuses, the change log, the summary, the owner report and every export. Presets are offered (standard DCR/CR/VO, an owner-start VO/Cost Assessment/Negotiation/Approved, a no-DCR NOC cycle, a direct-instruction cycle) and the stage list can be typed freely.
 
-**3. An owner report link.** From inside a project, copy the report link and send it to the project owner. It opens read-only with no login and shows the procedure summary by stage, the contract sum, the variations approved to date, what is committed and pending, the adjusted contract sum, charts of the movement, the package table, the variation register, and the contract data and milestones. It prints to PDF.
+**3. An owner report link.** From inside a project, copy the report link and send it to the project owner. It opens read-only with no login, has no route back into the app, and shows the procedure summary by stage, the contract sum, the variations approved to date, what is committed and pending, the adjusted contract sum, charts of the movement, the package table, the variation register, and the contract data and milestones. It downloads as a PDF (the whole report as it stands) and as an Excel extract of that project's variation register, and it prints.
+
+## Company access code
+
+The editor opens behind a company access code, asked once per browser: **AAA-VARILINK-2026**. Change it in `src/config.js` (`accessCode`) and rebuild.
+
+This is a client-side gate: it keeps the projects list out of casual view, but the shared record itself is a public, unauthenticated document, so the code does not secure the data. Owner report links (`#r-...`) are deliberately not gated.
 
 ## Try it in two minutes
 1. Open the link. Two fictional demo projects are loaded: **Palm Grove Residences** (DCR, CR, VO) and **Marina Walk Retail** (VO, Cost Assessment, Negotiation, Approved).

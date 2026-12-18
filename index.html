@@ -149,7 +149,13 @@ label.primary-l{background:var(--accent);border-color:var(--accent);color:var(--
 .legend{display:flex;gap:16px;font-size:12px;color:#566571;margin-top:10px}
 .legend i{display:inline-block;width:10px;height:10px;margin-right:5px}
 .lg-a{background:#17703c}.lg-p{background:#d19a2e}.lg-n{background:#b3261e}
-body.report-mode .crumbs,body.report-mode .modebar{display:none}
+body.report-mode .top,body.locked .top{display:none}
+.gate{display:grid;place-items:center;min-height:64vh;padding:20px 0}
+.gate-card{background:var(--sheet);border:2px solid var(--ink);padding:26px;width:min(420px,100%);display:grid;gap:12px}
+.gate-brand{font:700 26px var(--head);letter-spacing:.02em}
+.gate-brand span{color:var(--accent)}
+.gate-card form{display:flex;gap:8px}
+.gate-card input{flex:1}
 .rep-foot{border-top:1px solid #d3dbdc;padding-top:12px;font-size:11px;color:#8a97a0;display:grid;gap:4px}
 .report-bar{max-width:1000px;margin:0 auto;background:var(--sheet);border:1px solid var(--line);padding:8px 12px}
 @media print{
@@ -170,7 +176,10 @@ body.report-mode .crumbs,body.report-mode .modebar{display:none}
 // The shared store is a small hosted key/value endpoint that every copy of the app reads and writes.
 // It is deliberately unauthenticated: anyone who has the app link can read and write the same record.
 window.VARILINK_CONFIG = {
-  version: '2.0.0',
+  version: '2.1.0',
+  // Company access code for the editor. Change it here and rebuild to change the gate.
+  // Owner report links (#r-...) are not gated.
+  accessCode: 'AAA-VARILINK-2026',
   shared: {
     url: 'https://kvdb.io/T9o1DbC9x1pPmcxfovNfLc/varilink-state-v2',
     ttl: '315360000'
@@ -1258,6 +1267,109 @@ window.sampleState = function () {
     }).join('');
   }
 
+  // Every change in this project, in package then reference order. Used by the page and both downloads.
+  function registerRows(project) {
+    const cyc = E.cycleOf(project), out = [];
+    (project.packages || []).forEach(k => (k.changes || []).forEach(c => {
+      const v = E.changeValue(c, k, cyc);
+      const latest = E.latestStage(c) || {};
+      const stages = c.stages || [];
+      out.push({ id: c.id, title: c.title, pkg: k.code, pkgName: k.name, stage: latest.kind || '-', status: latest.status || '-', assessed: v.assessed, approved: v.approved, closed: v.closed, date: (stages.slice(-1)[0] || {}).date || '' });
+    }));
+    return out;
+  }
+
+  function saveBlob(name, blob) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  const safeName = (p) => String(p && p.name || 'project').replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60).trim();
+
+  async function downloadRegister(project) {
+    if (!project) throw new Error('The project is not loaded yet.');
+    const cyc = E.cycleOf(project), cur = project.currency || '';
+    const rows = registerRows(project);
+    const proc = E.procedureSummary(project);
+    const sums = (project.packages || []).map(k => E.packageSummary(k, cyc));
+    const total = f => sums.reduce((a, s) => a + s[f], 0);
+    const name = safeName(project) + ' - variation register';
+
+    if (!window.ExcelJS) {
+      const head = ['Reference', 'Description', 'Package', 'Stage', 'Status', 'Date', 'Assessed (' + cur + ')', 'Approved (' + cur + ')'];
+      const csv = [head.join(',')].concat(rows.map(r => [r.id, r.title, r.pkg, r.stage, r.status, r.date, r.assessed, r.approved == null ? '' : r.approved].map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(','))).join('\r\n');
+      saveBlob(name + '.csv', new Blob([csv], { type: 'text/csv' }));
+      return;
+    }
+
+    const wb = new window.ExcelJS.Workbook();
+    wb.creator = 'VariLink';
+    const ws = wb.addWorksheet('Variation register');
+    ws.columns = [{ width: 16 }, { width: 58 }, { width: 12 }, { width: 18 }, { width: 18 }, { width: 12 }, { width: 18 }, { width: 18 }];
+    ws.getCell('A1').value = project.name; ws.getCell('A1').font = { bold: true, size: 14 };
+    ws.getCell('A2').value = 'Variation register';
+    ws.getCell('A3').value = (project.client || '') + (project.contract && project.contract.no ? '  ·  Contract ' + project.contract.no : '');
+    ws.getCell('A4').value = 'Procedure: ' + cyc.stages.map(s => s.name).join(' > ');
+    ws.getCell('A5').value = 'Report date: ' + new Date().toISOString().slice(0, 10);
+    const headRow = ws.getRow(7);
+    headRow.values = ['Reference', 'Description', 'Package', 'Stage', 'Status', 'Date', 'Assessed (' + cur + ')', 'Approved (' + cur + ')'];
+    headRow.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14212B' } }; c.alignment = { vertical: 'middle', wrapText: true }; });
+    rows.forEach((r, i) => {
+      const row = ws.getRow(8 + i);
+      row.values = [r.id, r.title, r.pkg, r.stage, r.status, r.date, r.assessed, r.approved == null ? '' : r.approved];
+      [7, 8].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+      row.getCell(2).alignment = { wrapText: true, vertical: 'top' };
+    });
+    const totRow = ws.getRow(9 + rows.length);
+    totRow.values = ['', 'Total', '', '', '', '', { formula: 'SUM(G8:G' + (7 + rows.length) + ')', result: Math.round(total('approved') + total('pending')) }, { formula: 'SUM(H8:H' + (7 + rows.length) + ')', result: Math.round(total('approved')) }];
+    totRow.font = { bold: true };
+    [7, 8].forEach(c => totRow.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+
+    const sm = wb.addWorksheet('Procedure summary');
+    sm.columns = [{ width: 24 }, { width: 12 }, { width: 18 }, { width: 18 }];
+    sm.getCell('A1').value = project.name + ' - procedure summary'; sm.getCell('A1').font = { bold: true, size: 13 };
+    const sh = sm.getRow(3); sh.values = ['Stage', 'Changes', 'Pending (' + cur + ')', 'Approved (' + cur + ')'];
+    sh.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14212B' } }; });
+    proc.rows.forEach((r, i) => { const row = sm.getRow(4 + i); row.values = [r.name, r.count, r.pending, r.approved]; [3, 4].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0'); });
+    const st = sm.getRow(5 + proc.rows.length);
+    st.values = ['Total', rows.filter(r => !r.closed).length, Math.round(total('pending')), Math.round(total('approved'))];
+    st.font = { bold: true };
+    [3, 4].forEach(c => st.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+
+    const buf = await wb.xlsx.writeBuffer();
+    saveBlob(name + '.xlsx', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  }
+
+  function loadScript(src) {
+    return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Could not load ' + src)); document.head.append(s); });
+  }
+  async function ensurePdfLibs() {
+    if (!window.html2canvas) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+    if (!(window.jspdf && window.jspdf.jsPDF)) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+    if (!window.html2canvas || !(window.jspdf && window.jspdf.jsPDF)) throw new Error('The PDF libraries did not load.');
+  }
+
+  async function downloadPdf(project) {
+    if (!project) throw new Error('The project is not loaded yet.');
+    const el = document.querySelector('.report');
+    if (!el) throw new Error('The report is not on screen.');
+    await ensurePdfLibs();
+    const canvas = await window.html2canvas(el, { scale: 2, backgroundColor: '#ffffff', useCORS: true, windowWidth: el.scrollWidth });
+    const pdf = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', orientation: 'portrait' });
+    const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight(), margin = 20;
+    const imgW = pw - margin * 2, imgH = canvas.height * (imgW / canvas.width);
+    const img = canvas.toDataURL('image/jpeg', 0.94);
+    const pageH = ph - margin * 2;
+    let offset = 0, page = 0;
+    while (offset < imgH - 1 && page < 40) {
+      if (page > 0) pdf.addPage();
+      pdf.addImage(img, 'JPEG', margin, margin - offset, imgW, imgH);
+      offset += pageH; page++;
+    }
+    pdf.save(safeName(project) + ' - variation report.pdf');
+  }
+
   function html(project, opts) {
     opts = opts || {};
     const cyc = E.cycleOf(project);
@@ -1273,12 +1385,7 @@ window.sampleState = function () {
     const contract = project.contract || {};
     const date = opts.date || new Date().toISOString().slice(0, 10);
 
-    const regRows = [];
-    (project.packages || []).forEach(k => (k.changes || []).forEach(c => {
-      const v = E.changeValue(c, k, cyc);
-      const latest = E.latestStage(c) || {};
-      regRows.push({ id: c.id, title: c.title, pkg: k.code, stage: latest.kind || '-', status: latest.status || '-', assessed: v.assessed, approved: v.approved, closed: v.closed, date: (c.stages || []).slice(-1)[0] && (c.stages || []).slice(-1)[0].date || '' });
-    }));
+    const regRows = registerRows(project);
 
     const stageCols = proc.rows.map((r, i) => ({ label: r.name, value: r.count, display: String(r.count), color: ['#0a56a0', '#3b7fc4', '#7aa9d8', '#b3cde8'][i % 4], sub: r.count === 1 ? 'change' : 'changes' }));
 
@@ -1394,7 +1501,7 @@ window.sampleState = function () {
 </div>`;
   }
 
-  window.Report = { html };
+  window.Report = { html, registerRows, downloadRegister, downloadPdf };
 })();
 </script><script>(function(){
 const E=window.Engine, Rd=window.Reader, $=s=>document.querySelector(s);
@@ -1423,7 +1530,29 @@ function fromHash(){if(/^#r-/.test(location.hash||'')){const id=location.hash.sl
 
 /* ---------- views ---------- */
 function crumbs(){const p=P(),k=K(),c=C();const b=[];b.push(`<button data-go="home">Projects</button>`);if(p)b.push(`/ <button data-go="p">${esc(p.name)}</button>`);if(k)b.push(`/ <button data-go="k">${esc(k.code)}</button>`);if(c)b.push(`/ <span>${esc(c.id)}</span>`);return b.join(' ')}
+const GATE_CODE=(window.VARILINK_CONFIG||{}).accessCode||'';
+const GATE_KEY='varilink-gate-ok';
+function gateOpen(){try{return localStorage.getItem(GATE_KEY)==='1'}catch(e){return false}}
+function gateLocked(){return !!GATE_CODE&&!gateOpen()&&!view.report}
+function renderGate(msg){
+  document.body.classList.remove('report-mode');document.body.classList.add('locked');
+  const mb=document.getElementById('modebar');if(mb)mb.innerHTML='';
+  $('#crumbs').innerHTML='';
+  $('#main').innerHTML=`<div class="gate"><div class="gate-card">
+    <div class="gate-brand">Vari<span>Link</span></div>
+    <h1>Company access</h1>
+    <p class="muted">Enter the access code to open the projects.</p>
+    <form id="gate-form"><input id="gate-code" type="password" autocomplete="off" aria-label="Access code" placeholder="Access code" required><button class="btn primary" type="submit">Open</button></form>
+    ${msg?`<div class="alert error">${esc(msg)}</div>`:''}
+  </div></div>`;
+  const f=document.getElementById('gate-form');
+  if(f)f.addEventListener('submit',e=>{e.preventDefault();const v=(document.getElementById('gate-code').value||'').trim();
+    if(v.toUpperCase()===GATE_CODE.toUpperCase()){try{localStorage.setItem(GATE_KEY,'1')}catch(x){}startStore();render()}
+    else renderGate('That code is not recognised.')});
+}
 function render(){
+  if(gateLocked()){renderGate();return}
+  document.body.classList.remove('locked');
   const mb=document.getElementById('modebar');if(mb)mb.innerHTML=modeBar();
   const m=$('#main');
   document.body.classList.toggle('report-mode',!!view.report);
@@ -1450,7 +1579,7 @@ function reportLink(id){const u=new URL(location.href);u.hash='r-'+id;return u.t
 function reportView(){
  if(!reportData)return `<div class="sheet stack"><h2>Opening the owner report</h2><p class="muted">Reading the project record from the shared store.</p></div>`;
  if(reportData.error)return `<div class="sheet stack"><h2>Report unavailable</h2><p>${esc(reportData.error)}</p><p class="small muted">The report is read-only and reads the shared record, so it needs that record to be reachable. Try again in a moment.</p></div>`;
- return `<div class="report-bar no-print"><div class="row between"><span class="small muted">Read-only report · ${reportData.mode==='shared'?'read from the shared record':'read from this browser (shared record unreachable)'}</span><div class="row"><button class="btn" data-act="printReport">Print or save as PDF</button><button class="btn ghost" data-go="home">Open the app</button></div></div></div>`+window.Report.html(reportData.project,{date:new Date().toISOString().slice(0,10)});
+ return `<div class="report-bar no-print"><div class="row between"><span class="small muted">Read-only report · ${reportData.mode==='shared'?'read from the shared record':'read from this browser (shared record unreachable)'}</span><div class="row"><button class="btn primary" data-act="downloadPdf">Download PDF</button><button class="btn" data-act="downloadRegister">Download register (Excel)</button><button class="btn ghost" data-act="printReport">Print</button></div></div></div>`+window.Report.html(reportData.project,{date:new Date().toISOString().slice(0,10)});
 }
 async function loadReport(id){reportData=null;render();if(!storeReady)await new Promise(r=>storeWaiters.push(r));const r=await window.Store.fetchProject(id);reportData=r?{project:r.project,mode:r.mode}:{error:'No project with this reference was found in the shared record.'};render()}
 function homeView(){return `<div class="row between"><div class="stack" style="gap:4px"><h1>Variation and change management</h1><p class="muted">From the first instruction to the approved variation: one record, priced by your contract rules.</p></div>
@@ -1847,6 +1976,8 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button,tr.
  if(d.act==='openReport'){if(location.hash==='#r-'+view.p)fromHash();else location.hash='r-'+view.p;return}
  if(d.act==='copyReport'){const u=reportLink(P().id);try{await navigator.clipboard.writeText(u);toast('Owner report link copied.')}catch(e){toast(u)}return}
  if(d.act==='printReport'){window.print();return}
+ if(d.act==='downloadPdf'){try{await window.Report.downloadPdf(reportData&&reportData.project)}catch(e){toast(e.message||'The PDF could not be built.');window.print()}return}
+ if(d.act==='downloadRegister'){try{await window.Report.downloadRegister(reportData&&reportData.project)}catch(e){toast(e.message||'The register could not be built.')}return}
  if(d.act==='projectSettings'){return projectSettingsDialog()}
  if(d.act==='addMs'){P().milestones=P().milestones||[];P().milestones.push({name:'',date:'',status:'Planned',amount:0});save();return render()}
  if(d.delMs){P().milestones.splice(+d.delMs,1);save();return render()}
@@ -1894,9 +2025,13 @@ window.addEventListener('hashchange',()=>{const b=JSON.stringify(view);fromHash(
 document.addEventListener('input',e=>{const m=(e.target.id||'').match(/^ai-reply-(.+)/);if(m)aiText[m[1]]=e.target.value});
 document.addEventListener('paste',e=>{const m=(e.target.id||'').match(/^ai-reply-(.+)/);if(m)setTimeout(()=>{if(/\{[\s\S]*\}/.test(e.target.value))aiApply(m[1])},0)});
 $('#brand').addEventListener('click',()=>go({}));
-window.Store.onChange(()=>{state=window.Store.data;render()});
+let storeStarted=false;
+function startStore(){if(storeStarted)return;storeStarted=true;
+ window.Store.init().then(()=>{state=window.Store.data;storeReady=true;storeWaiters.splice(0).forEach(r=>r());if(view.report)loadReport(view.report);else render()})}
+window.Store.onChange(()=>{state=window.Store.data;if(gateLocked())return;render()});
 fromHash();
-render();
-window.Store.init().then(()=>{state=window.Store.data;storeReady=true;storeWaiters.splice(0).forEach(r=>r());if(view.report)loadReport(view.report);else render()});
+if(view.report){startStore();render()}
+else if(gateLocked()){renderGate()}
+else{startStore();render()}
 })();
 </script></body></html>
