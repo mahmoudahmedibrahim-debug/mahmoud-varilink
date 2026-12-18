@@ -28,8 +28,15 @@
   function stageById(cycle, id) { return normalizeCycle(cycle).stages.find(s => s.id === id) || null; }
   function stageName(cycle, id) { const s = stageById(cycle, id); return s ? s.name : String(id || ''); }
   function stageIndex(cycle, id) { return normalizeCycle(cycle).stages.findIndex(s => s.id === id); }
+  // Does this stage record belong to that stage of the cycle? Records written before ids existed carry only the name.
+  function onStage(cycle, stage, stageId) {
+    if (!stage) return false;
+    if (stage.stageId) return stage.stageId === stageId;
+    const target = normalizeCycle(cycle).stages.find(x => x.id === stageId);
+    return !!target && String(stage.kind || '').toLowerCase() === String(target.name).toLowerCase();
+  }
   // The stage on a change record, tolerating records written before cycles existed (kind held the name).
-  function stageOf(change, stageId) { return (change.stages || []).find(s => (s.stageId || s.kind) === stageId) || null; }
+  function stageOf(change, stageId, cycle) { return (change.stages || []).find(s => onStage(cycle, s, stageId)) || null; }
   function stageNameOf(change, stage) { return (stage && (stage.kind || stageName(null, stage.stageId))) || ''; }
   function nextStage(cycle, stageId) {
     const c = normalizeCycle(cycle), i = c.stages.findIndex(s => s.id === stageId);
@@ -151,18 +158,27 @@
 
   function latestStage(change) { const s = change.stages || []; return s.length ? s[s.length - 1] : null; }
 
-  // The approved amount is final at the project's approval stage; otherwise the live AAA assessment is used.
+  // Approved (committed) means one thing only: the change reached the project's final approval stage and an amount was
+  // approved there. Everything else still in the cycle is uncommitted: exposure that has not been approved.
+  function changeState(change, cycle) {
+    const cyc = normalizeCycle(cycle), stages = change.stages || [];
+    if (stages.some(s => s.status === 'Cancelled')) return 'closed';
+    const ap = stages.find(s => onStage(cyc, s, cyc.approvalStage));
+    return ap && ap.status === 'Approved' && ap.approved !== '' && ap.approved != null ? 'approved' : 'uncommitted';
+  }
+
   function changeValue(change, pkg, cycle) {
     const cyc = normalizeCycle(cycle);
     const calc = computeChange(change, pkg);
     const stages = change.stages || [];
-    const atApproval = stages.find(s => (s.stageId || s.kind) === cyc.approvalStage && s.status === 'Approved' && s.approved !== '' && s.approved != null);
-    const vo = atApproval || stages.find(s => s.status === 'Approved' && s.approved !== '' && s.approved != null);
-    const closed = stages.some(s => s.status === 'Cancelled');
+    const state = changeState(change, cyc);
+    const ap = stages.find(s => onStage(cyc, s, cyc.approvalStage));
+    const approved = state === 'approved' ? num(ap.approved) : null;
+    const closed = state === 'closed';
     const latest = latestStage(change);
     const analysed = (change.lines || []).length > 0;
     const assessed = analysed ? calc.net : latest ? num(latest.amount) : 0;
-    return { calc, approved: vo ? num(vo.approved) : null, closed, analysed, assessed, contractor: calc.contractorTotal != null ? calc.contractorTotal : change.contractorSubmitted != null ? num(change.contractorSubmitted) : null, value: closed ? 0 : vo ? num(vo.approved) : assessed };
+    return { calc, state, approved, closed, analysed, assessed, contractor: calc.contractorTotal != null ? calc.contractorTotal : change.contractorSubmitted != null ? num(change.contractorSubmitted) : null, value: closed ? 0 : approved != null ? approved : assessed };
   }
 
   function chainChecks(change) {
@@ -198,14 +214,16 @@
     (pkg.changes || []).forEach(ch => {
       const v = changeValue(ch, pkg, cycle);
       if (v.closed) return;
-      if (v.approved != null) approved += v.approved; else pending += v.assessed;
+      if (v.state === 'approved') approved += v.approved; else pending += v.assessed;
       if (!v.analysed) { unanalysed += v.value; const d = ch.discipline || 'Not broken down'; byDiscipline[d] = round2((byDiscipline[d] || 0) + v.value); }
       omissions += v.calc.omissions; additions += v.calc.additions; abortive += v.calc.abortiveTotal; risk += v.calc.risk;
       if (v.contractor != null) contractorSubmitted += v.contractor;
       v.calc.lines.forEach(l => { byDiscipline[l.discipline] = round2((byDiscipline[l.discipline] || 0) + l.amount); });
     });
     const cumulative = round2(approved + pending);
-    return { contractSum: round2(contractSum), approved: round2(approved), pending: round2(pending), cumulative, omissions: round2(omissions), additions: round2(additions), abortive: round2(abortive), risk: round2(risk), unanalysed: round2(unanalysed), contractorSubmitted: round2(contractorSubmitted), byDiscipline, adjusted: round2(contractSum + cumulative), pct: contractSum ? cumulative / contractSum : 0 };
+    // Adjusted contract sum = contract sum + approved (committed) + uncommitted.
+    const adjusted = round2(contractSum + approved + pending);
+    return { contractSum: round2(contractSum), approved: round2(approved), pending: round2(pending), committed: round2(approved), uncommitted: round2(pending), cumulative, omissions: round2(omissions), additions: round2(additions), abortive: round2(abortive), risk: round2(risk), unanalysed: round2(unanalysed), contractorSubmitted: round2(contractorSubmitted), byDiscipline, adjusted, pct: contractSum ? approved / contractSum : 0 };
   }
 
   // One row per change, with a cell for every stage in the project's own cycle.
@@ -215,12 +233,12 @@
       const v = changeValue(ch, pkg, cyc);
       const latest = latestStage(ch) || {};
       const cells = {};
-      cyc.stages.forEach(s => { cells[s.id] = stageOf(ch, s.id) || {}; });
+      cyc.stages.forEach(s => { cells[s.id] = stageOf(ch, s.id, cyc) || {}; });
       return {
         id: ch.id, title: ch.title, reason: ch.reason, reasonRef: ch.reasonRef,
         si: (ch.si || []), contractor: v.contractor, assessed: v.assessed, approved: v.approved,
         cycle: cyc, cells, stages: ch.stages || [],
-        stage: latest.kind || '', stageId: latest.stageId || '', status: latest.status || '',
+        stage: latest.kind || '', stageId: latest.stageId || '', status: latest.status || '', state: v.state,
         variance: v.contractor == null ? null : round2(v.contractor - v.assessed),
         chain: (ch.stages || []).map(x => `${x.kind} ${x.no || ''}`.trim()).join(' > ')
       };
@@ -230,7 +248,7 @@
   // Where every change in a project sits right now, by stage name.
   function procedureSummary(project) {
     const cyc = cycleOf(project);
-    const rows = cyc.stages.map(s => ({ id: s.id, name: s.name, count: 0, pending: 0, approved: 0, open: 0 }));
+    const rows = cyc.stages.map(s => ({ id: s.id, name: s.name, count: 0, uncommitted: 0, pending: 0, approved: 0, open: 0 }));
     let approvedTotal = 0, pendingTotal = 0, closed = 0;
     (project.packages || []).forEach(pkg => (pkg.changes || []).forEach(ch => {
       const v = changeValue(ch, pkg, cyc);
@@ -239,11 +257,11 @@
       const id = latest.stageId || (cyc.stages.find(s => s.name === latest.kind) || {}).id;
       const row = rows.find(r => r.id === id) || rows[rows.length - 1];
       if (row) { row.count++; row.open++; }
-      if (v.approved != null) { approvedTotal += v.approved; if (row) row.approved += v.approved; }
-      else { pendingTotal += v.assessed; if (row) row.pending += v.assessed; }
+      if (v.state === 'approved') { approvedTotal += v.approved; if (row) row.approved += v.approved; }
+      else { pendingTotal += v.assessed; if (row) { row.pending += v.assessed; row.uncommitted += v.assessed; } }
     }));
-    rows.forEach(r => { r.approved = round2(r.approved); r.pending = round2(r.pending); });
-    return { cycle: cyc, rows, approved: round2(approvedTotal), pending: round2(pendingTotal), closed };
+    rows.forEach(r => { r.approved = round2(r.approved); r.pending = round2(r.pending); r.uncommitted = r.pending; });
+    return { cycle: cyc, rows, approved: round2(approvedTotal), pending: round2(pendingTotal), uncommitted: round2(pendingTotal), closed };
   }
 
   // Compares an original / revised take-off table with the BOQ.
@@ -345,7 +363,7 @@
     throw new Error('No valid JSON found in the reply.');
   }
 
-  const api = { round2, num, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
+  const api = { round2, num, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, changeState, onStage, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
     DEFAULT_STAGES, DEFAULT_STATUSES, PRESETS, normalizeCycle, cycleOf, stageById, stageName, stageIndex, stageOf, nextStage, requestStage, approvalStage, procedureSummary };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -50,7 +50,7 @@
       const v = E.changeValue(c, k, cyc);
       const latest = E.latestStage(c) || {};
       const stages = c.stages || [];
-      out.push({ id: c.id, title: c.title, pkg: k.code, pkgName: k.name, stage: latest.kind || '-', status: latest.status || '-', assessed: v.assessed, approved: v.approved, closed: v.closed, date: (stages.slice(-1)[0] || {}).date || '' });
+      out.push({ id: c.id, title: c.title, pkg: k.code, pkgName: k.name, stage: latest.kind || '-', status: latest.status || '-', state: v.state, assessed: v.assessed, approved: v.approved, closed: v.closed, date: (stages.slice(-1)[0] || {}).date || '' });
     }));
     return out;
   }
@@ -73,8 +73,8 @@
     const name = safeName(project) + ' - variation register';
 
     if (!window.ExcelJS) {
-      const head = ['Reference', 'Description', 'Package', 'Stage', 'Status', 'Date', 'Assessed (' + cur + ')', 'Approved (' + cur + ')'];
-      const csv = [head.join(',')].concat(rows.map(r => [r.id, r.title, r.pkg, r.stage, r.status, r.date, r.assessed, r.approved == null ? '' : r.approved].map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(','))).join('\r\n');
+      const head = ['Reference', 'Description', 'Package', 'Stage', 'Stage status', 'Variation', 'Date', 'Assessed, live (' + cur + ')', 'Approved, VO (' + cur + ')'];
+      const csv = [head.join(',')].concat(rows.map(r => [r.id, r.title, r.pkg, r.stage, r.status, r.state, r.date, r.assessed, r.approved == null ? '' : r.approved].map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(','))).join('\r\n');
       saveBlob(name + '.csv', new Blob([csv], { type: 'text/csv' }));
       return;
     }
@@ -82,30 +82,30 @@
     const wb = new window.ExcelJS.Workbook();
     wb.creator = 'VariLink';
     const ws = wb.addWorksheet('Variation register');
-    ws.columns = [{ width: 16 }, { width: 58 }, { width: 12 }, { width: 18 }, { width: 18 }, { width: 12 }, { width: 18 }, { width: 18 }];
+    ws.columns = [{ width: 16 }, { width: 58 }, { width: 12 }, { width: 18 }, { width: 18 }, { width: 14 }, { width: 12 }, { width: 18 }, { width: 18 }];
     ws.getCell('A1').value = project.name; ws.getCell('A1').font = { bold: true, size: 14 };
     ws.getCell('A2').value = 'Variation register';
     ws.getCell('A3').value = (project.client || '') + (project.contract && project.contract.no ? '  ·  Contract ' + project.contract.no : '');
     ws.getCell('A4').value = 'Procedure: ' + cyc.stages.map(s => s.name).join(' > ');
     ws.getCell('A5').value = 'Report date: ' + new Date().toISOString().slice(0, 10);
     const headRow = ws.getRow(7);
-    headRow.values = ['Reference', 'Description', 'Package', 'Stage', 'Status', 'Date', 'Assessed (' + cur + ')', 'Approved (' + cur + ')'];
+    headRow.values = ['Reference', 'Description', 'Package', 'Stage', 'Stage status', 'Variation', 'Date', 'Assessed, live (' + cur + ')', 'Approved, VO (' + cur + ')'];
     headRow.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14212B' } }; c.alignment = { vertical: 'middle', wrapText: true }; });
     rows.forEach((r, i) => {
       const row = ws.getRow(8 + i);
-      row.values = [r.id, r.title, r.pkg, r.stage, r.status, r.date, r.assessed, r.approved == null ? '' : r.approved];
-      [7, 8].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+      row.values = [r.id, r.title, r.pkg, r.stage, r.status, r.state === 'approved' ? 'Approved (committed)' : r.state === 'closed' ? 'Cancelled' : 'Uncommitted', r.date, r.assessed, r.approved == null ? '' : r.approved];
+      [8, 9].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0');
       row.getCell(2).alignment = { wrapText: true, vertical: 'top' };
     });
     const totRow = ws.getRow(9 + rows.length);
-    totRow.values = ['', 'Total', '', '', '', '', { formula: 'SUM(G8:G' + (7 + rows.length) + ')', result: Math.round(total('approved') + total('pending')) }, { formula: 'SUM(H8:H' + (7 + rows.length) + ')', result: Math.round(total('approved')) }];
+    totRow.values = ['', 'Total', '', '', '', '', '', { formula: 'SUM(H8:H' + (7 + rows.length) + ')', result: Math.round(total('approved') + total('pending')) }, { formula: 'SUM(I8:I' + (7 + rows.length) + ')', result: Math.round(total('approved')) }];
     totRow.font = { bold: true };
-    [7, 8].forEach(c => totRow.getCell(c).numFmt = '#,##0;[Red]-#,##0');
+    [8, 9].forEach(c => totRow.getCell(c).numFmt = '#,##0;[Red]-#,##0');
 
     const sm = wb.addWorksheet('Procedure summary');
     sm.columns = [{ width: 24 }, { width: 12 }, { width: 18 }, { width: 18 }];
     sm.getCell('A1').value = project.name + ' - procedure summary'; sm.getCell('A1').font = { bold: true, size: 13 };
-    const sh = sm.getRow(3); sh.values = ['Stage', 'Changes', 'Pending (' + cur + ')', 'Approved (' + cur + ')'];
+    const sh = sm.getRow(3); sh.values = ['Stage', 'Changes', 'Uncommitted (' + cur + ')', 'Approved, committed (' + cur + ')'];
     sh.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14212B' } }; });
     proc.rows.forEach((r, i) => { const row = sm.getRow(4 + i); row.values = [r.name, r.count, r.pending, r.approved]; [3, 4].forEach(c => row.getCell(c).numFmt = '#,##0;[Red]-#,##0'); });
     const st = sm.getRow(5 + proc.rows.length);
@@ -176,7 +176,7 @@
     const approved = Math.round(total('approved'));
     const pending = Math.round(total('pending'));
     const adjusted = contractSum + approved + pending;
-    const committedPct = contractSum ? (approved + pending) / contractSum : 0;
+    const approvedPct = contractSum ? approved / contractSum : 0;
     const proc = E.procedureSummary(project);
     const contract = project.contract || {};
     const date = opts.date || new Date().toISOString().slice(0, 10);
@@ -189,9 +189,9 @@
 
     const tiles = [
       { k: 'Contract sum', v: money(contractSum), s: cur + ' · ' + (project.packages || []).length + ' packages' },
-      { k: 'Approved variations', v: money(approved), s: contractSum ? pct(approved / contractSum) + ' of the contract' : '', tone: approved < 0 ? 'neg' : '' },
-      { k: 'Committed, pending approval', v: money(pending), s: contractSum ? pct(pending / contractSum) + ' of the contract' : '', tone: 'warn' },
-      { k: 'Adjusted contract sum', v: money(adjusted), s: pct(committedPct) + ' movement', tone: 'accent' }
+      { k: 'Approved (committed)', v: money(approved), s: contractSum ? pct(approvedPct) + ' of the contract' : '', tone: approved < 0 ? 'neg' : '' },
+      { k: 'Uncommitted', v: money(pending), s: 'in the cycle, not approved', tone: 'warn' },
+      { k: 'Adjusted contract sum', v: money(adjusted), s: 'contract + approved + uncommitted', tone: 'accent' }
     ].map(t => `<div class="tile ${t.tone || ''}"><span class="tile-k">${esc(t.k)}</span><span class="tile-v">${esc(cur + ' ' + t.v)}</span><span class="tile-s">${esc(t.s)}</span></div>`).join('');
 
     return `<div class="report">
@@ -216,7 +216,7 @@
     <p class="rep-note">Where every change on this project stands today, by the stages this project runs.</p>
     <div class="rep-split">
       <table class="rep-table">
-        <thead><tr><th>Stage</th><th class="num">Changes</th><th class="num">Pending</th><th class="num">Approved</th></tr></thead>
+        <thead><tr><th>Stage</th><th class="num">Changes</th><th class="num">Uncommitted</th><th class="num">Approved (committed)</th></tr></thead>
         <tbody>
           ${proc.rows.map(r => `<tr><td><strong>${esc(r.name)}</strong></td><td class="num">${r.count}</td><td class="num ${r.pending < 0 ? 'neg' : ''}">${money(r.pending)}</td><td class="num ${r.approved < 0 ? 'neg' : ''}">${money(r.approved)}</td></tr>`).join('')}
           <tr class="total"><td>Total</td><td class="num">${allRows.filter(r => !r.closed).length}</td><td class="num">${money(pending)}</td><td class="num">${money(approved)}</td></tr>
@@ -228,18 +228,18 @@
 
   <section class="rep-sec" data-block>
     <h2><span>2</span> Contract sum movement</h2>
-    <p class="rep-note">The contract sum, the variations approved to date, the amount committed but still to be approved, and the resulting adjusted contract sum. A negative committed figure means the variations awaiting approval are net omissions.</p>
+    <p class="rep-note">Approved (committed) is only what reached the final approval stage and carries a variation order. Uncommitted is every change still in the cycle and not yet approved: DCR, CR, notice, cost assessment, negotiation. The adjusted contract sum is the contract sum plus approved plus uncommitted. A negative uncommitted figure means the changes still in the cycle are net omissions.</p>
     <div class="rep-chart wide">${colChart([
       { label: 'Contract sum', value: contractSum, display: short(contractSum), color: '#14212b' },
-      { label: 'Approved', value: approved, display: (approved >= 0 ? '+' : '') + short(approved), color: '#17703c' },
-      { label: 'Committed', value: pending, display: (pending >= 0 ? '+' : '') + short(pending), color: '#b06f00' },
-      { label: 'Adjusted sum', value: adjusted, display: short(adjusted), color: '#0a56a0' }
+      { label: 'Approved (committed)', value: approved, display: (approved >= 0 ? '+' : '') + short(approved), color: '#17703c' },
+      { label: 'Uncommitted', value: pending, display: (pending >= 0 ? '+' : '') + short(pending), color: '#b06f00' },
+      { label: 'Adjusted contract sum', value: adjusted, display: short(adjusted), color: '#0a56a0' }
     ], 250)}</div>
     <table class="rep-table tight">
       <tbody>
         <tr><td>Original contract sum</td><td class="num">${esc(cur)} ${money(contractSum)}</td></tr>
-        <tr><td>Approved variations to date</td><td class="num ${approved < 0 ? 'neg' : ''}">${esc(cur)} ${money(approved)}</td></tr>
-        <tr><td>Committed, pending approval</td><td class="num ${pending < 0 ? 'neg' : ''}">${esc(cur)} ${money(pending)}</td></tr>
+        <tr><td>Approved (committed) variations to date</td><td class="num ${approved < 0 ? 'neg' : ''}">${esc(cur)} ${money(approved)}</td></tr>
+        <tr><td>Uncommitted, still in the cycle</td><td class="num ${pending < 0 ? 'neg' : ''}">${esc(cur)} ${money(pending)}</td></tr>
         <tr class="total"><td>Adjusted contract sum</td><td class="num">${esc(cur)} ${money(adjusted)}</td></tr>
       </tbody>
     </table>
@@ -248,13 +248,13 @@
   <section class="rep-sec" data-block>
     <h2><span>3</span> By package</h2>
     <div class="rep-chart wide">${stackedRows(sums.map(({ k, s }) => ({ label: k.code + ' ' + k.name, approved: s.approved, pending: s.pending, display: (s.approved + s.pending >= 0 ? '+' : '') + money(s.approved + s.pending) })))}
-      <div class="legend"><span><i class="lg-a"></i>Approved</span><span><i class="lg-p"></i>Committed, pending</span><span><i class="lg-n"></i>Net omission</span></div>
+      <div class="legend"><span><i class="lg-a"></i>Approved (committed)</span><span><i class="lg-p"></i>Uncommitted</span><span><i class="lg-n"></i>Net omission</span></div>
     </div>
     <table class="rep-table">
-      <thead><tr><th>Package</th><th>Contractor</th><th class="num">Contract sum</th><th class="num">Approved</th><th class="num">Committed</th><th class="num">Adjusted</th><th class="num">% of contract</th></tr></thead>
+      <thead><tr><th>Package</th><th>Contractor</th><th class="num">Contract sum</th><th class="num">Approved (committed)</th><th class="num">Uncommitted</th><th class="num">Adjusted</th><th class="num">% approved</th></tr></thead>
       <tbody>
         ${sums.map(({ k, s }) => `<tr><td><strong>${esc(k.code)}</strong> ${esc(k.name)}</td><td>${esc(k.contractor || '')}</td><td class="num">${money(s.contractSum)}</td><td class="num ${s.approved < 0 ? 'neg' : ''}">${money(s.approved)}</td><td class="num ${s.pending < 0 ? 'neg' : ''}">${money(s.pending)}</td><td class="num">${money(s.adjusted)}</td><td class="num">${pct(s.pct)}</td></tr>`).join('')}
-        <tr class="total"><td colspan="2">Total</td><td class="num">${money(contractSum)}</td><td class="num">${money(approved)}</td><td class="num">${money(pending)}</td><td class="num">${money(adjusted)}</td><td class="num">${pct(committedPct)}</td></tr>
+        <tr class="total"><td colspan="2">Total</td><td class="num">${money(contractSum)}</td><td class="num">${money(approved)}</td><td class="num">${money(pending)}</td><td class="num">${money(adjusted)}</td><td class="num">${pct(approvedPct)}</td></tr>
       </tbody>
     </table>
   </section>
@@ -262,9 +262,9 @@
   <section class="rep-sec" data-block>
     <h2><span>4</span> Variation register</h2>
     <table class="rep-table">
-      <thead><tr><th>Reference</th><th>Description</th><th>Package</th><th>Stage</th><th>Status</th><th class="num">Assessed</th><th class="num">Approved</th></tr></thead>
+      <thead><tr><th>Reference</th><th>Description</th><th>Package</th><th>Stage</th><th>Stage status</th><th>Variation</th><th class="num">Assessed, live</th><th class="num">Approved, VO</th></tr></thead>
       <tbody>
-        ${regRows.map(r => `<tr class="${r.closed ? 'closed' : ''}"><td class="mono">${esc(r.id)}</td><td>${esc(r.title)}</td><td>${esc(r.pkg)}</td><td>${esc(r.stage)}</td><td>${esc(r.status)}</td><td class="num ${r.assessed < 0 ? 'neg' : ''}">${money(r.assessed)}</td><td class="num">${r.approved == null ? '&ndash;' : money(r.approved)}</td></tr>`).join('') || '<tr><td colspan="7">No variations recorded.</td></tr>'}
+        ${regRows.map(r => `<tr class="${r.closed ? 'closed' : ''}"><td class="mono">${esc(r.id)}</td><td>${esc(r.title)}</td><td>${esc(r.pkg)}</td><td>${esc(r.stage)}</td><td>${esc(r.status)}</td><td>${r.state === 'approved' ? 'Approved (committed)' : r.state === 'closed' ? 'Cancelled' : 'Uncommitted'}</td><td class="num ${r.assessed < 0 ? 'neg' : ''}">${money(r.assessed)}</td><td class="num">${r.approved == null ? '&ndash;' : money(r.approved)}</td></tr>`).join('') || '<tr><td colspan="8">No variations recorded.</td></tr>'}
       </tbody>
     </table>
     ${allRows.length > REGISTER_CAP ? `<p class="rep-note">Showing the first ${REGISTER_CAP} of ${allRows.length} changes. The full register for this project is in the Excel download.</p>` : ''}
@@ -296,7 +296,7 @@
   </section>
 
   <footer class="rep-foot" data-block>
-    <p>This report is read-only and is generated from the live project record. Amounts are exclusive of VAT unless the contract states otherwise. Committed amounts are the assessed value of variations not yet approved and may change.</p>
+    <p>This report is read-only and is generated from the live project record. Amounts are exclusive of VAT unless the contract states otherwise. Approved (committed) is only what reached the final approval stage with a variation order. Uncommitted is the assessed value of every change still in the cycle and not yet approved, and may change.</p>
     <p>Generated ${esc(date)} · VariLink</p>
   </footer>
 </div>`;
