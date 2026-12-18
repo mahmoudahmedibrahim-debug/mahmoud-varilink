@@ -1657,7 +1657,7 @@ function milestonesPanel(p){p.milestones=p.milestones||[];
 function packageView(){const k=K(),tab=view.tab||'changes',s=E.packageSummary(k,cyc());
  const tabs=[['changes','Changes'],['vos','Variation orders'],['contract','Contract and documents'],['boq','BOQ'],['log','Change log'],['summary','Summary']];
  return `<div class="row between"><div class="stack" style="gap:4px"><h1>${esc(k.code)} ${esc(k.name)}</h1><p class="muted">${esc(k.contractor)} · ${esc(k.contract.type==='Other'?k.contract.typeOther||'Other':k.contract.type)}</p></div><div class="row"><button class="btn primary" data-act="newChange">New change</button><button class="btn" data-act="exportLog">Export change log</button></div></div>
- ${dropBar('Drop anything for this package: BOQ, CR form, contract PDF, take-off. Excel, PDF or Outlook.')}
+ ${dropBar('Drop files for this package. BOQ items come from Excel (.xlsx). A PDF or an Outlook email is filed as a document, not read as BOQ items.')}
  <div class="titleblock four"><div><span class="tb-label">Contract sum</span><span class="tb-val mono">${money(s.contractSum)}</span></div><div><span class="tb-label">Approved (committed)</span><span class="tb-val mono">${money(s.approved)}</span></div><div><span class="tb-label">Uncommitted</span><span class="tb-val mono">${money(s.uncommitted)}</span></div><div><span class="tb-label">Adjusted contract sum</span><span class="tb-val mono">${money(s.adjusted)}</span></div></div>
  <div class="tabs" role="tablist">${tabs.map(([id,l])=>`<button role="tab" aria-selected="${id===tab}" data-tab="${id}">${l}</button>`).join('')}</div>
  ${({changes:changesTab,vos:vosTab,contract:contractTab,boq:boqTab,log:logTab,summary:summaryTab})[tab]()}`}
