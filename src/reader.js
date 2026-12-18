@@ -366,6 +366,29 @@
     if (contractSum == null && scopes.length) contractSum = r2(scopes.reduce((a, b) => a + b.amount, 0));
     return { scopes, contractSum: contractSum == null ? null : r2(contractSum), sheet: s.name };
   }
+  function ipcMeta(book) {
+    const out = { code: '', name: '', contractor: '', invoice: '', project: '', contractType: '', coverSum: null };
+    const grab = (r, from) => { for (let c = (from || 0); c < r.length; c++) { const v = r[c]; if (v != null && T(v) !== '') return v; } return null; };
+    book.sheets.slice(0, 3).forEach(sh => {
+      (sh.rows || []).slice(0, 60).forEach(r => {
+        if (!r) return;
+        for (let c = 0; c < r.length; c++) {
+          const v = T(r[c]); if (!v) continue;
+          const val = () => { const g = grab(r, c + 1); return g == null ? '' : T(g); };
+          if (!out.code && /^contract\s*ref/i.test(v)) out.code = val();
+          else if (!out.name && /^contract\s*name/i.test(v)) out.name = val();
+          else if (!out.contractor && /^contractor\s*:?\s*$/i.test(v)) out.contractor = val();
+          else if (!out.project && /^project\b/i.test(v)) out.project = val();
+          else if (!out.invoice && /^invoice\b/i.test(v)) out.invoice = val();
+          else if (!out.contractType && /^contract\s*type/i.test(v)) out.contractType = val();
+          else if (out.coverSum == null && /original\s*contract\s*sum/i.test(v)) { const g = grab(r, c + 1); if (isN(g)) out.coverSum = g; }
+        }
+      });
+    });
+    if (!out.code) { const m = String(book.name || '').match(/PKG\s*#?\s*([0-9]+[A-Za-z]?)/i); if (m) out.code = 'PKG#' + m[1]; }
+    if (out.coverSum != null) out.coverSum = r2(out.coverSum);
+    return out;
+  }
   function parseIPC(book) {
     const s = ipcSheet(book);
     if (!s) return null;
@@ -410,7 +433,7 @@
     const rateOnlyValue = r2(items.reduce((a, b) => a + (b.declared ? 0 : b.qty * b.rate), 0));
     const undeclared = Object.keys(divItems).filter(d => d && !(divDeclared[d] > 0.005) && divItems[d] > 0.005)
       .map(d => ({ name: d, amount: r2(divItems[d]) }));
-    return { sheet: s.name, items, count: items.length, total, declaredTotal, rateOnlyValue, scopes: g.scopes, contractSum: g.contractSum, grandSheet: g.sheet,
+    return { sheet: s.name, meta: ipcMeta(book), items, count: items.length, total, declaredTotal, rateOnlyValue, scopes: g.scopes, contractSum: g.contractSum, grandSheet: g.sheet,
       stats: { fixation, rateOnly, divisions, sections, undeclared } };
   }
 
