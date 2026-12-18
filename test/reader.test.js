@@ -62,3 +62,82 @@ test('wide sheets keep columns past 40, so a far-right rate column is read',()=>
   assert.equal(t.rows[0].qty,120);
   assert.equal(t.rows[0].unit,'m');
 });
+
+// IPC (interim payment certificate) import, shaped like an AAA certificate.
+const ipcRows=(offset)=>{
+  const pad=[];for(let i=0;i<offset;i++)pad.push([null,null]);
+  const blank=()=>new Array(17).fill(null);
+  const meta=[['Project :','Demo Project'],['Contractor:','Demo Contractor'],['Invoice :','Interim Payment Certificate No.01']];
+  const h1=blank();h1[0]='Item';h1[1]='Description';h1[2]='Main Contract';h1[7]='Quantity';h1[11]='Total Amount';h1[15]='Fixation';
+  const h2=blank();h2[2]='Unit';h2[3]='BOQ Quantity';h2[4]='Unit Rate';h2[5]='Total';h2[7]='Previous';h2[8]='Current';h2[9]='Cumulative';h2[11]='Previous';h2[15]='Weight';h2[16]='Fixation';
+  const r=(v)=>{const x=blank();Object.keys(v).forEach(k=>x[+k]=v[k]);return x};
+  const scope=r({1:'Infrastructure',5:1000});
+  const div=r({1:'Division 31 - Earthwork (Roads)',5:600});
+  const sec=r({1:'Section 31 20 00-Earth Moving'});
+  const item1=r({1:'By cubic meter, cutting at all types of soil',2:'m3',3:200,4:108.17,5:21634,15:1,16:1});
+  const fix1=r({1:'Excavation',15:0.95,16:0.95});
+  const fix2=r({1:'Testing',15:0.05,16:0.05});
+  const item2=r({1:'Filling with borrowed material',2:'m3',3:10,4:178.39,5:'Rate Only',15:1});
+  const div2=r({1:'Division 2 - Site Construction (Swimming Pools)',5:0});
+  const item3=r({1:'Pool shell waterproofing',2:'m2',3:50,4:900,5:45000});
+  return pad.concat(meta,[blank(),h1,h2,scope,div,sec,item1,fix1,fix2,item2,div2,item3]);
+};
+const ipcGrand=()=>[
+  [null,null],
+  ['Item','Description','Contract'],
+  [null,null,'Amount'],
+  [null,'Value of Executed Work (Basic Scope)'],
+  [1,'Infrastructure',600],
+  [2,'Public Landscape',300],
+  [3,'Private Garden Landscape',100],
+  [null,'Sub-Total for Basic Scope',1000],
+];
+test('IPC import reads the BOQ items, skips fixation rows and sets the contract sum',()=>{
+  const book={name:'ipc.xlsx',sheets:[sheet('SOD BOQ',ipcRows(0)),sheet('Grand Summary',ipcGrand())]};
+  const r=R.parseIPC(book);
+  assert.ok(r,'no IPC parsed');
+  assert.equal(r.count,3);
+  assert.equal(r.stats.fixation,2);
+  assert.equal(r.stats.rateOnly,1);
+  assert.equal(r.stats.divisions,2);
+  assert.equal(r.stats.sections,1);
+  assert.equal(r.contractSum,1000);
+  assert.deepEqual(r.scopes.map(s=>s.name),['Infrastructure','Public Landscape','Private Garden Landscape']);
+  assert.equal(r.items[0].code,'INF-31-01');
+  assert.equal(r.items[0].scope,'Infrastructure');
+  assert.match(r.items[0].division,/Division 31/);
+  assert.match(r.items[0].section,/Section 31 20 00/);
+  assert.equal(r.items[0].qty,200);
+  assert.equal(r.items[0].rate,108.17);
+  assert.equal(r.total,Math.round((200*108.17+10*178.39+50*900)*100)/100);
+});
+test('IPC header is found by its labels, not by a fixed row, and undeclared divisions are reported',()=>{
+  const book={name:'ipc.xlsx',sheets:[sheet('SOD BOQ',ipcRows(5)),sheet('Grand Summary',ipcGrand())]};
+  const r=R.parseIPC(book);
+  assert.ok(r,'header not found after the rows shifted');
+  assert.equal(r.count,3);
+  assert.equal(r.stats.undeclared.length,1);
+  assert.match(r.stats.undeclared[0].name,/Swimming Pools/);
+  assert.equal(r.stats.undeclared[0].amount,45000);
+  assert.equal(r.declaredTotal,Math.round((21634+45000)*100)/100);
+});
+test('IPC cover page supplies the package code, contractor and contract type',()=>{
+  const cover=sheet('Cover',[
+    [null,null,null,null,null],
+    ['Mivida Demo Project'],
+    ['Contract Ref. :','PKG#9'],
+    ['Contract Name :','Demo infrastructure works'],
+    ['Contractor :','Demo Contractor','  ',null,'Contractor Submission Date:',46337],
+    ['Original  Contract  Sum',null,null,null,1000],
+    ['Contract Type','Re-measured'],
+    ['Invoice :','Interim Payment Certificate No.02 Rev.00'],
+  ]);
+  const book={name:'DEMO - PKG#9 - IPC#2.xlsx',sheets:[cover,sheet('SOD BOQ',ipcRows(0)),sheet('Grand Summary',ipcGrand())]};
+  const r=R.parseIPC(book);
+  assert.equal(r.meta.code,'PKG#9');
+  assert.equal(r.meta.contractor,'Demo Contractor');
+  assert.equal(r.meta.name,'Demo infrastructure works');
+  assert.equal(r.meta.contractType,'Re-measured');
+  assert.equal(r.meta.coverSum,1000);
+  assert.match(r.meta.invoice,/Interim Payment Certificate/);
+});
