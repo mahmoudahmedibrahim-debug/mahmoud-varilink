@@ -305,6 +305,115 @@
     return { kind: 'unknown' };
   }
 
-  const api = { T, bookFrom, msgFrom, formLogos, amountWords, wordsValue, findHeader, parseTable, parseBOQ, parseTakeoff, parseCR, similarity, similar, rank, overlap, matchAssessment, autoClauses, classify, crDigits, TOPICS: TOPICS.map(t => t[0]) };
+  /* ---------- interim payment certificate (IPC) ---------- */
+  // Reads an AAA payment certificate: the SOD BOQ sheet into priced items, the Grand Summary into scopes and the contract sum.
+  const SCOPE_KEY = /^(infrastructure|public landscape|private garden landscape|landscape|hardscape|softscape)\b/i;
+  function headerCols(labels) {
+    const find = (test, from) => { for (let c = (from || 0); c < labels.length; c++) if (test(labels[c])) return c; return -1; };
+    const L = c => labels[c];
+    const desc = find(x => /^(item\s+)?description$/.test(x)) >= 0 ? find(x => /^(item\s+)?description$/.test(x)) : find(x => /description$/.test(x));
+    const unit = find(x => /(^|\s)unit$/.test(x) && !/unit rate|unit price/.test(x));
+    let qty = find(x => /(^|\s)boq quantity$/.test(x));
+    if (qty < 0) qty = find(x => /(^|\s)(quantity|qty\.?)$/.test(x));
+    let rate = find(x => /(^|\s)unit rate$/.test(x));
+    if (rate < 0) rate = find(x => /(^|\s)rate$/.test(x));
+    let total = find(x => /(^|\s)total$/.test(x));
+    if (total < 0) total = find(x => /(^|\s)total amount$/.test(x));
+    const weight = find(x => /(^|\s)(fixation weight|weight)$/.test(x));
+    return { desc, unit, qty, rate, total, weight };
+  }
+  function findIpcHeader(rows) {
+    for (let r = 0; r < Math.min(rows.length, 80); r++) {
+      const a = rows[r] || [], b = rows[r + 1] || [];
+      const single = a.map(v => T(v).toLowerCase());
+      let h = headerCols(single);
+      let span = 1;
+      if (!(h.desc >= 0 && h.unit >= 0 && h.qty >= 0 && h.rate >= 0)) {
+        const wide = [];
+        const n = Math.max(a.length, b.length);
+        for (let c = 0; c < n; c++) wide[c] = (T(a[c]) + ' ' + T(b[c])).replace(/\s+/g, ' ').trim().toLowerCase();
+        h = headerCols(wide);
+        span = 2;
+      }
+      if (h.desc >= 0 && h.unit >= 0 && h.qty >= 0 && h.rate >= 0) return { row: r, span, cols: h };
+    }
+    return null;
+  }
+  function ipcSheet(book) {
+    const named = book.sheets.find(s => /sod\s*boq/i.test(s.name));
+    if (named) return named;
+    let best = null;
+    book.sheets.forEach(s => { if (!s.hidden && findIpcHeader(s.rows || [])) { if (!best || (s.rows || []).length > (best.rows || []).length) best = s; } });
+    return best;
+  }
+  function grandSheet(book) {
+    const named = book.sheets.find(s => /grand\s*summary/i.test(s.name));
+    if (named) return named;
+    return book.sheets.find(s => (s.rows || []).some(r => r && (r || []).some(v => /sub-?total for basic scope/i.test(T(v))))) || null;
+  }
+  function parseGrand(book) {
+    const s = grandSheet(book);
+    if (!s) return { scopes: [], contractSum: null, sheet: null };
+    const numAt = r => { for (let c = 1; c < Math.min(r.length, 12); c++) if (isN(r[c])) return r[c]; return null; };
+    let inScope = false; const scopes = []; let contractSum = null;
+    (s.rows || []).forEach(r => {
+      if (!r) return;
+      const desc = T(r[1]) || T(r[0]);
+      if (/value of executed work/i.test(desc)) { inScope = true; return; }
+      if (/sub-?total for basic scope/i.test(desc)) { const v = numAt(r); if (isN(v)) contractSum = v; inScope = false; return; }
+      if (inScope && desc && !/^item$/i.test(desc)) { const v = numAt(r); if (isN(v) && v !== 0) scopes.push({ name: desc, amount: r2(v) }); }
+    });
+    if (contractSum == null && scopes.length) contractSum = r2(scopes.reduce((a, b) => a + b.amount, 0));
+    return { scopes, contractSum: contractSum == null ? null : r2(contractSum), sheet: s.name };
+  }
+  function parseIPC(book) {
+    const s = ipcSheet(book);
+    if (!s) return null;
+    const h = findIpcHeader(s.rows || []);
+    if (!h) return null;
+    const c = h.cols, rows = s.rows || [];
+    const items = []; let fixation = 0, rateOnly = 0, divisions = 0, sections = 0;
+    let scope = '', division = '', section = '', scopeCode = '', seq = {}, divNo = '';
+    const divDeclared = {}, divItems = {};
+    const scopeShort = n => /infrastructure/i.test(n) ? 'INF' : /public landscape/i.test(n) ? 'PL' : /private garden/i.test(n) ? 'PGL' : (/^[a-z]/i.test(n) ? n.slice(0, 3).toUpperCase() : 'BOQ');
+    rows.slice(h.row + h.span).forEach(r => {
+      if (!r) return;
+      const desc = c.desc >= 0 ? T(r[c.desc]) : '';
+      const unit = c.unit >= 0 ? T(r[c.unit]) : '';
+      const qty = c.qty >= 0 ? r[c.qty] : null;
+      const rate = c.rate >= 0 ? r[c.rate] : null;
+      const total = c.total >= 0 ? r[c.total] : null;
+      const weight = c.weight >= 0 ? r[c.weight] : null;
+      if (/^division\b/i.test(desc)) { divisions++; division = desc; const m = desc.match(/^division\s*([0-9]+[a-z]?|[a-z])\b/i); divNo = m ? m[1].toUpperCase() : 'X'; section = ''; divDeclared[division] = isN(total) ? total : null; divItems[division] = 0; return; }
+      if (/^section\b/i.test(desc)) { sections++; section = desc; return; }
+      if (unit && (isN(qty) || isN(rate))) {
+        if (!isN(qty) || !isN(rate)) return;
+        if (!scopeCode && scope) scopeCode = scopeShort(scope);
+        const key = (scopeCode || 'BOQ') + '-' + (divNo || '0');
+        seq[key] = (seq[key] || 0) + 1;
+        const code = key + '-' + String(seq[key]).padStart(2, '0');
+        if (!isN(total)) rateOnly++;
+        if (divItems[division] == null) divItems[division] = 0;
+        divItems[division] += isN(total) ? total : r2(qty * rate);
+        items.push({ code, desc, unit, qty, rate, amount: isN(total) ? total : r2(qty * rate), declared: isN(total), scope: scope || '', division: division || '', section: section || '', discipline: '', band: '', ref: '' });
+        return;
+      }
+      if (!unit && isN(weight)) { fixation++; return; }
+      if (!unit && desc && isN(total)) {
+        if (SCOPE_KEY.test(desc)) { scope = desc; scopeCode = scopeShort(desc); divNo = ''; division = ''; section = ''; }
+        return;
+      }
+    });
+    const g = parseGrand(book);
+    const total = r2(items.reduce((a, b) => a + b.qty * b.rate, 0));
+    const declaredTotal = r2(items.reduce((a, b) => a + (b.declared ? b.amount : 0), 0));
+    const rateOnlyValue = r2(items.reduce((a, b) => a + (b.declared ? 0 : b.qty * b.rate), 0));
+    const undeclared = Object.keys(divItems).filter(d => d && !(divDeclared[d] > 0.005) && divItems[d] > 0.005)
+      .map(d => ({ name: d, amount: r2(divItems[d]) }));
+    return { sheet: s.name, items, count: items.length, total, declaredTotal, rateOnlyValue, scopes: g.scopes, contractSum: g.contractSum, grandSheet: g.sheet,
+      stats: { fixation, rateOnly, divisions, sections, undeclared } };
+  }
+
+  const api = { T, bookFrom, msgFrom, formLogos, parseIPC, amountWords, wordsValue, findHeader, parseTable, parseBOQ, parseTakeoff, parseCR, similarity, similar, rank, overlap, matchAssessment, autoClauses, classify, crDigits, TOPICS: TOPICS.map(t => t[0]) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Reader = api;
 })(typeof window !== 'undefined' ? window : globalThis);
