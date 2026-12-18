@@ -1086,7 +1086,116 @@ window.VARILINK_CONFIG = {
     return { kind: 'unknown' };
   }
 
-  const api = { T, bookFrom, msgFrom, formLogos, amountWords, wordsValue, findHeader, parseTable, parseBOQ, parseTakeoff, parseCR, similarity, similar, rank, overlap, matchAssessment, autoClauses, classify, crDigits, TOPICS: TOPICS.map(t => t[0]) };
+  /* ---------- interim payment certificate (IPC) ---------- */
+  // Reads an AAA payment certificate: the SOD BOQ sheet into priced items, the Grand Summary into scopes and the contract sum.
+  const SCOPE_KEY = /^(infrastructure|public landscape|private garden landscape|landscape|hardscape|softscape)\b/i;
+  function headerCols(labels) {
+    const find = (test, from) => { for (let c = (from || 0); c < labels.length; c++) if (test(labels[c])) return c; return -1; };
+    const L = c => labels[c];
+    const desc = find(x => /^(item\s+)?description$/.test(x)) >= 0 ? find(x => /^(item\s+)?description$/.test(x)) : find(x => /description$/.test(x));
+    const unit = find(x => /(^|\s)unit$/.test(x) && !/unit rate|unit price/.test(x));
+    let qty = find(x => /(^|\s)boq quantity$/.test(x));
+    if (qty < 0) qty = find(x => /(^|\s)(quantity|qty\.?)$/.test(x));
+    let rate = find(x => /(^|\s)unit rate$/.test(x));
+    if (rate < 0) rate = find(x => /(^|\s)rate$/.test(x));
+    let total = find(x => /(^|\s)total$/.test(x));
+    if (total < 0) total = find(x => /(^|\s)total amount$/.test(x));
+    const weight = find(x => /(^|\s)(fixation weight|weight)$/.test(x));
+    return { desc, unit, qty, rate, total, weight };
+  }
+  function findIpcHeader(rows) {
+    for (let r = 0; r < Math.min(rows.length, 80); r++) {
+      const a = rows[r] || [], b = rows[r + 1] || [];
+      const single = a.map(v => T(v).toLowerCase());
+      let h = headerCols(single);
+      let span = 1;
+      if (!(h.desc >= 0 && h.unit >= 0 && h.qty >= 0 && h.rate >= 0)) {
+        const wide = [];
+        const n = Math.max(a.length, b.length);
+        for (let c = 0; c < n; c++) wide[c] = (T(a[c]) + ' ' + T(b[c])).replace(/\s+/g, ' ').trim().toLowerCase();
+        h = headerCols(wide);
+        span = 2;
+      }
+      if (h.desc >= 0 && h.unit >= 0 && h.qty >= 0 && h.rate >= 0) return { row: r, span, cols: h };
+    }
+    return null;
+  }
+  function ipcSheet(book) {
+    const named = book.sheets.find(s => /sod\s*boq/i.test(s.name));
+    if (named) return named;
+    let best = null;
+    book.sheets.forEach(s => { if (!s.hidden && findIpcHeader(s.rows || [])) { if (!best || (s.rows || []).length > (best.rows || []).length) best = s; } });
+    return best;
+  }
+  function grandSheet(book) {
+    const named = book.sheets.find(s => /grand\s*summary/i.test(s.name));
+    if (named) return named;
+    return book.sheets.find(s => (s.rows || []).some(r => r && (r || []).some(v => /sub-?total for basic scope/i.test(T(v))))) || null;
+  }
+  function parseGrand(book) {
+    const s = grandSheet(book);
+    if (!s) return { scopes: [], contractSum: null, sheet: null };
+    const numAt = r => { for (let c = 1; c < Math.min(r.length, 12); c++) if (isN(r[c])) return r[c]; return null; };
+    let inScope = false; const scopes = []; let contractSum = null;
+    (s.rows || []).forEach(r => {
+      if (!r) return;
+      const desc = T(r[1]) || T(r[0]);
+      if (/value of executed work/i.test(desc)) { inScope = true; return; }
+      if (/sub-?total for basic scope/i.test(desc)) { const v = numAt(r); if (isN(v)) contractSum = v; inScope = false; return; }
+      if (inScope && desc && !/^item$/i.test(desc)) { const v = numAt(r); if (isN(v) && v !== 0) scopes.push({ name: desc, amount: r2(v) }); }
+    });
+    if (contractSum == null && scopes.length) contractSum = r2(scopes.reduce((a, b) => a + b.amount, 0));
+    return { scopes, contractSum: contractSum == null ? null : r2(contractSum), sheet: s.name };
+  }
+  function parseIPC(book) {
+    const s = ipcSheet(book);
+    if (!s) return null;
+    const h = findIpcHeader(s.rows || []);
+    if (!h) return null;
+    const c = h.cols, rows = s.rows || [];
+    const items = []; let fixation = 0, rateOnly = 0, divisions = 0, sections = 0;
+    let scope = '', division = '', section = '', scopeCode = '', seq = {}, divNo = '';
+    const divDeclared = {}, divItems = {};
+    const scopeShort = n => /infrastructure/i.test(n) ? 'INF' : /public landscape/i.test(n) ? 'PL' : /private garden/i.test(n) ? 'PGL' : (/^[a-z]/i.test(n) ? n.slice(0, 3).toUpperCase() : 'BOQ');
+    rows.slice(h.row + h.span).forEach(r => {
+      if (!r) return;
+      const desc = c.desc >= 0 ? T(r[c.desc]) : '';
+      const unit = c.unit >= 0 ? T(r[c.unit]) : '';
+      const qty = c.qty >= 0 ? r[c.qty] : null;
+      const rate = c.rate >= 0 ? r[c.rate] : null;
+      const total = c.total >= 0 ? r[c.total] : null;
+      const weight = c.weight >= 0 ? r[c.weight] : null;
+      if (/^division\b/i.test(desc)) { divisions++; division = desc; const m = desc.match(/^division\s*([0-9]+[a-z]?|[a-z])\b/i); divNo = m ? m[1].toUpperCase() : 'X'; section = ''; divDeclared[division] = isN(total) ? total : null; divItems[division] = 0; return; }
+      if (/^section\b/i.test(desc)) { sections++; section = desc; return; }
+      if (unit && (isN(qty) || isN(rate))) {
+        if (!isN(qty) || !isN(rate)) return;
+        if (!scopeCode && scope) scopeCode = scopeShort(scope);
+        const key = (scopeCode || 'BOQ') + '-' + (divNo || '0');
+        seq[key] = (seq[key] || 0) + 1;
+        const code = key + '-' + String(seq[key]).padStart(2, '0');
+        if (!isN(total)) rateOnly++;
+        if (divItems[division] == null) divItems[division] = 0;
+        divItems[division] += isN(total) ? total : r2(qty * rate);
+        items.push({ code, desc, unit, qty, rate, amount: isN(total) ? total : r2(qty * rate), declared: isN(total), scope: scope || '', division: division || '', section: section || '', discipline: '', band: '', ref: '' });
+        return;
+      }
+      if (!unit && isN(weight)) { fixation++; return; }
+      if (!unit && desc && isN(total)) {
+        if (SCOPE_KEY.test(desc)) { scope = desc; scopeCode = scopeShort(desc); divNo = ''; division = ''; section = ''; }
+        return;
+      }
+    });
+    const g = parseGrand(book);
+    const total = r2(items.reduce((a, b) => a + b.qty * b.rate, 0));
+    const declaredTotal = r2(items.reduce((a, b) => a + (b.declared ? b.amount : 0), 0));
+    const rateOnlyValue = r2(items.reduce((a, b) => a + (b.declared ? 0 : b.qty * b.rate), 0));
+    const undeclared = Object.keys(divItems).filter(d => d && !(divDeclared[d] > 0.005) && divItems[d] > 0.005)
+      .map(d => ({ name: d, amount: r2(divItems[d]) }));
+    return { sheet: s.name, items, count: items.length, total, declaredTotal, rateOnlyValue, scopes: g.scopes, contractSum: g.contractSum, grandSheet: g.sheet,
+      stats: { fixation, rateOnly, divisions, sections, undeclared } };
+  }
+
+  const api = { T, bookFrom, msgFrom, formLogos, parseIPC, amountWords, wordsValue, findHeader, parseTable, parseBOQ, parseTakeoff, parseCR, similarity, similar, rank, overlap, matchAssessment, autoClauses, classify, crDigits, TOPICS: TOPICS.map(t => t[0]) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Reader = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 </script><script>// Fictional sample projects. Names, quantities and rates are invented. No client data.
@@ -1698,7 +1807,7 @@ function contractTab(){const k=K(),c=k.contract;const yn=['Yes','No'];
  ${DOC_SLOTS.map(slot=>{const list=k.docs.filter(d=>d.category===slot);return (list.length?list:[null]).map(d=>`<tr><td>${esc(slot)}</td>${d?`<td>${esc(d.name)}</td><td>${esc(d.rev)}</td><td>${esc(d.date)}</td><td><button class="ghost btn" data-del-doc="${esc(k.docs.indexOf(d))}">Remove</button></td>`:`<td class="muted">Not registered</td><td></td><td></td><td></td>`}</tr>`).join('')+`<tr><td></td><td colspan="4"><label class="btn">Add file<input type="file" hidden data-doc="${esc(slot)}"></label></td></tr>`}).join('')}
  </tbody></table></div></div>`}
 function boqTab(){const k=K(),total=k.boq.reduce((a,b)=>a+E.num(b.qty)*E.num(b.rate),0);
- return `<div class="row"><label class="btn primary-l">Upload BOQ<input type="file" accept=".xlsx,.xls" hidden multiple data-act="smart" data-hint="boq"></label><label class="btn">Add to existing BOQ<input type="file" accept=".xlsx,.xls" hidden multiple data-act="smart" data-hint="boqadd"></label><button class="btn" data-act="tplBoq">Download BOQ template</button><button class="btn" data-act="addBoq">Add item</button></div><p class="small muted">Upload BOQ replaces this package's items. Add to existing BOQ keeps them and appends the file's items.</p>
+ return `<div class="row"><label class="btn primary-l">Upload BOQ<input type="file" accept=".xlsx,.xls" hidden multiple data-act="smart" data-hint="boq"></label><label class="btn">Add to existing BOQ<input type="file" accept=".xlsx,.xls" hidden multiple data-act="smart" data-hint="boqadd"></label><label class="btn">Import IPC<input type="file" accept=".xlsx,.xls" hidden data-act="smart" data-hint="ipc"></label><button class="btn" data-act="tplBoq">Download BOQ template</button><button class="btn" data-act="addBoq">Add item</button></div><p class="small muted">Upload BOQ replaces this package's items. Add to existing BOQ keeps them and appends the file's items.</p>
  <div class="scroll"><table><thead><tr><th>Code</th><th style="min-width:280px">Description</th><th>Unit</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th><th>Discipline</th><th></th></tr></thead><tbody>
  ${k.boq.map((b,i)=>`<tr><td><input aria-label="Code" data-bind="boq.${i}.code" value="${esc(b.code)}"></td><td><input aria-label="Description" data-bind="boq.${i}.desc" value="${esc(b.desc)}"></td><td><input aria-label="Unit" data-bind="boq.${i}.unit" value="${esc(b.unit)}" style="width:64px"></td><td><input aria-label="Quantity" class="num" type="number" data-bind="boq.${i}.qty" value="${esc(b.qty)}" style="width:100px"></td><td><input aria-label="Rate" class="num" type="number" data-bind="boq.${i}.rate" value="${esc(b.rate)}" style="width:100px"></td><td class="num">${money(E.num(b.qty)*E.num(b.rate))}</td><td><input aria-label="Discipline" data-bind="boq.${i}.discipline" value="${esc(b.discipline)}" style="width:110px"></td><td><button class="ghost btn" data-del-boq="${i}">Remove</button></td></tr>`).join('')}
  <tr class="total"><td colspan="5">Total</td><td class="num">${money(total)}</td><td colspan="2"></td></tr></tbody></table></div>`}
@@ -1805,6 +1914,7 @@ async function smartOne(file,hint){const ext=(file.name.split('.').pop()||'').to
   if(c){const kind=hint==='assessment'?'Contractor assessment':hint==='drawings'?'New drawing':'Drawing or document';await addDoc(file,kind,{note:scanned?'Scanned PDF':''});if(hint==='assessment'){const key=c.docs[c.docs.length-1].key;c.assessment=c.assessment||{file:file.name,date:today(),key,rows:[],total:0,unmatched:[]};save();view.tab='compare';render();return toast('Saved. Use Read a scanned assessment with AI to extract the prices.')}view.tab='docs';render();return toast('PDF saved with this change.')}
   if(k){k.docs.push({category:'Specifications',name:file.name,rev:'',date:today()});save();return toast('PDF registered in this package.')}return toast('Open a package first.')}
  if(ext==='xls'||ext==='xlsx'||ext==='xlsm'){const book=Rd.bookFrom(XLSX,buf,file.name);
+ if(hint==='ipc'){if(!k)return toast('Open a package first.');const ipc=Rd.parseIPC(book);if(!ipc||!ipc.count)return toast('No priced BOQ found in '+file.name+'.');const un=ipc.stats.undeclared.reduce((a,b)=>a+b.amount,0);const d=await ask('<h2>Interim payment certificate</h2><p><strong>'+ipc.count+' BOQ items</strong> from '+esc(ipc.sheet)+' · quantity × rate '+money(ipc.total)+(ipc.stats.rateOnly?' ('+ipc.stats.rateOnly+' items carry a rate only, no amount)':'')+'<br>Contract sum '+(ipc.contractSum!=null?money(ipc.contractSum):'not found')+(ipc.scopes.length?' · '+ipc.scopes.length+' scopes':'')+'<br>'+ipc.stats.fixation+' fixation rows skipped · '+ipc.stats.divisions+' divisions · '+ipc.stats.sections+' sections</p>'+(ipc.stats.undeclared.length?'<div class="alert">'+ipc.stats.undeclared.length+' divisions carry items but no contract total ('+money(un)+'): '+esc(ipc.stats.undeclared.map(u=>u.name.replace(/^Division\s*/i,'')).join('; '))+'</div>':'')+'<p class="small muted">This replaces the BOQ items in this package and sets its contract sum.'+(k.boq.length?' The package currently has '+k.boq.length+' items.':'')+'</p>');if(!d)return;const before=k.boq.length;k.boq=ipc.items;if(ipc.contractSum!=null)k.contractAmount=ipc.contractSum;k.ipc={file:file.name,date:today(),sheet:ipc.sheet,scopes:ipc.scopes,contractSum:ipc.contractSum,count:ipc.count,total:ipc.total,stats:ipc.stats};k.docs.push({category:'Interim payment certificate',name:file.name,rev:'',date:today()});view.tab='boq';save();render();return toast(ipc.count+' BOQ items imported from '+file.name+' (was '+before+'). Contract sum '+(ipc.contractSum!=null?money(ipc.contractSum):'unchanged')+'.')}
   if(hint==='report'||(!k)){const r=E.parseCostReport(book.sheets);const id=uid('p');const d=await ask('<h2>Import cost report</h2><p>Found '+r.packages.length+' packages and '+r.rowsRead+' logged changes.'+(r.unmatched.length?' Not matched: '+esc(r.unmatched.join(', '))+'.':'')+' The data stays in this browser.</p>'+'<p class="small muted">Packages import at log value and without BOQ items. Upload each package BOQ in its BOQ tab.</p>'+dInput('name','Project name','')+dInput('client','Client','')+dInput('currency','Currency','EGP')+dInput('markup','OH&P % on new rates','30'));if(d){r.packages.forEach(pk=>{pk.contract=pk.contract||{};if(!E.num(pk.contract.markupPct))pk.contract.markupPct=E.num(d.markup)||30;pk.boq=pk.boq||[]});state.projects.push({id,name:d.name,client:d.client,currency:d.currency,packages:r.packages});save();go({p:id})}return}
   const g=Rd.classify(book,c?'change':'package');let kind=hint&&hint!=='contract'?hint:g.kind;
   if(g.kind==='cr'&&hint!=='assessment'&&hint!=='boq')kind='cr';
