@@ -49,13 +49,12 @@ test('a Unit Rate column is never read as the unit column',()=>{
   assert.equal(only,null);
 });
 test('wide sheets keep columns past 40, so a far-right rate column is read',()=>{
-  const XLSX=require('xlsx');
-  const row=(desc,unit,qty,rate)=>{const r=new Array(52).fill(null);r[1]=1;r[2]=desc;r[4]=unit;r[5]=qty;r[45]='Unit Rate';return r};
-  const header=new Array(52).fill(null);header[1]='Item';header[2]='Description';header[4]='Unit';header[5]='Qty';header[45]='Unit Rate';header[50]='Price';
-  const data=new Array(52).fill(null);data[1]=1;data[2]='Sewer line 200 mm';data[4]='m';data[5]=120;data[45]=450;data[50]=54000;
-  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([header,data]),'BOQ');
-  const buf=XLSX.write(wb,{type:'array',bookType:'xlsx'});
-  const book=R.bookFrom(XLSX,new Uint8Array(buf),'wide.xlsx');
+  // Minimal stand-in for the workbook loader, so the test needs no extra package.
+  const cells={'R0C1':{t:'s',v:'Item'},'R0C2':{t:'s',v:'Description'},'R0C4':{t:'s',v:'Unit'},'R0C5':{t:'s',v:'Qty'},'R0C45':{t:'s',v:'Unit Rate'},'R0C50':{t:'s',v:'Price'},
+    'R1C1':{t:'n',v:1},'R1C2':{t:'s',v:'Sewer line 200 mm'},'R1C4':{t:'s',v:'m'},'R1C5':{t:'n',v:120},'R1C45':{t:'n',v:450},'R1C50':{t:'n',v:54000}};
+  const XLSX={read:()=>({SheetNames:['BOQ'],Sheets:{BOQ:Object.assign({'!ref':'A1:AY2'},cells)},Workbook:{Sheets:[{}]}}),
+    utils:{decode_range:()=>({s:{r:0,c:0},e:{r:1,c:50}}),encode_cell:({r,c})=>`R${r}C${c}`}};
+  const book=R.bookFrom(XLSX,new Uint8Array([0]),'wide.xlsx');
   const t=R.parseTable(book.sheets[0]);
   assert.ok(t,'table not found on a wide sheet');
   assert.equal(t.rows.length,1);
