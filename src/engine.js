@@ -1,7 +1,47 @@
 // VariLink calculation engine. Pure functions, no DOM and no AI.
+// v2: the procedure cycle (stage names and order) is per project and passed in.
 (function (root) {
   const round2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
   const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+
+  /* ---------- procedure cycle ---------- */
+  const DEFAULT_STAGES = [{ id: 'dcr', name: 'DCR' }, { id: 'cr', name: 'CR' }, { id: 'vo', name: 'VO' }];
+  const DEFAULT_STATUSES = ['Draft', 'Pending AAA', 'Pending Consultant', 'Pending Client', 'Approved', 'Cancelled'];
+  const PRESETS = [
+    { id: 'standard', name: 'Standard: DCR, CR, VO', stages: ['DCR', 'CR', 'VO'] },
+    { id: 'owner', name: 'Owner start: VO, Cost Assessment, Negotiation, Approved', stages: ['VO', 'Cost Assessment', 'Negotiation', 'Approved'] },
+    { id: 'noc', name: 'No DCR: NOC, CR, VO', stages: ['NOC', 'CR', 'VO'] },
+    { id: 'direct', name: 'Direct instruction: Instruction, Cost Assessment, Approved', stages: ['Instruction', 'Cost Assessment', 'Approved'] }
+  ];
+  const slug = (s, i) => (String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'stage') + '-' + (i + 1);
+
+  function normalizeCycle(c) {
+    let stages = ((c && c.stages) || []).filter(s => s && String(s.name || '').trim()).map((s, i) => ({ id: s.id || slug(s.name, i), name: String(s.name).trim() }));
+    if (!stages.length) stages = DEFAULT_STAGES.map(s => ({ ...s }));
+    const seen = {};
+    stages = stages.map((s, i) => { let id = s.id; if (seen[id]) id = slug(s.name, i); seen[id] = 1; return { id, name: s.name }; });
+    const statuses = ((c && c.statuses) || []).map(s => String(s).trim()).filter(Boolean);
+    const approvalStage = stages.some(s => s.id === (c && c.approvalStage)) ? c.approvalStage : stages[stages.length - 1].id;
+    return { stages, statuses: statuses.length ? statuses : DEFAULT_STATUSES.slice(), approvalStage };
+  }
+  function cycleOf(project) { return normalizeCycle(project && project.cycle); }
+  function stageById(cycle, id) { return normalizeCycle(cycle).stages.find(s => s.id === id) || null; }
+  function stageName(cycle, id) { const s = stageById(cycle, id); return s ? s.name : String(id || ''); }
+  function stageIndex(cycle, id) { return normalizeCycle(cycle).stages.findIndex(s => s.id === id); }
+  // The stage on a change record, tolerating records written before cycles existed (kind held the name).
+  function stageOf(change, stageId) { return (change.stages || []).find(s => (s.stageId || s.kind) === stageId) || null; }
+  function stageNameOf(change, stage) { return (stage && (stage.kind || stageName(null, stage.stageId))) || ''; }
+  function nextStage(cycle, stageId) {
+    const c = normalizeCycle(cycle), i = c.stages.findIndex(s => s.id === stageId);
+    return i >= 0 && i < c.stages.length - 1 ? c.stages[i + 1] : null;
+  }
+  // Which stage carries the change request number and description (the CR, NOC or equivalent).
+  function requestStage(cycle) {
+    const c = normalizeCycle(cycle);
+    const hit = c.stages.find(s => /^(cr|noc|rfi)$/i.test(s.name)) || c.stages.find(s => /change request|notice of change/i.test(s.name));
+    return hit || c.stages[Math.min(1, c.stages.length - 1)];
+  }
+  function approvalStage(cycle) { const c = normalizeCycle(cycle); return c.stages.find(s => s.id === c.approvalStage) || c.stages[c.stages.length - 1]; }
 
   // Lump Sum and Design & Build keep BOQ quantities on full-item replacement.
   function measurementBasis(contractType) {
@@ -109,15 +149,16 @@
     return { lines: all, omissions: round2(omissions), additions: round2(additions), abortiveTotal: round2(abortiveTotal), risk, riskPct, net, contractorTotal, flags: all.flatMap(l => (l.flags || []).map(f => ({ ...f, line: l.desc }))) };
   }
 
-  const STAGE_ORDER = ['DCR', 'NoV', 'Notice of Claim', 'Cost Study', 'Damage Report', 'CR', 'VO'];
-
   function latestStage(change) { const s = change.stages || []; return s.length ? s[s.length - 1] : null; }
 
-  // Approved VO amount is final; otherwise the live AAA assessment is used.
-  function changeValue(change, pkg) {
+  // The approved amount is final at the project's approval stage; otherwise the live AAA assessment is used.
+  function changeValue(change, pkg, cycle) {
+    const cyc = normalizeCycle(cycle);
     const calc = computeChange(change, pkg);
-    const vo = (change.stages || []).find(s => s.kind === 'VO' && s.status === 'Approved' && s.approved !== '' && s.approved != null);
-    const closed = (change.stages || []).some(s => s.status === 'Cancelled');
+    const stages = change.stages || [];
+    const atApproval = stages.find(s => (s.stageId || s.kind) === cyc.approvalStage && s.status === 'Approved' && s.approved !== '' && s.approved != null);
+    const vo = atApproval || stages.find(s => s.status === 'Approved' && s.approved !== '' && s.approved != null);
+    const closed = stages.some(s => s.status === 'Cancelled');
     const latest = latestStage(change);
     const analysed = (change.lines || []).length > 0;
     const assessed = analysed ? calc.net : latest ? num(latest.amount) : 0;
@@ -149,13 +190,13 @@
     }).filter(Boolean);
   }
 
-  function packageSummary(pkg) {
+  function packageSummary(pkg, cycle) {
     const boqSum = (pkg.boq || []).reduce((s, b) => s + num(b.qty) * num(b.rate), 0);
     const contractSum = pkg.contractAmount != null ? num(pkg.contractAmount) : boqSum;
     let approved = 0, pending = 0, omissions = 0, additions = 0, abortive = 0, contractorSubmitted = 0, unanalysed = 0, risk = 0;
     const byDiscipline = {};
     (pkg.changes || []).forEach(ch => {
-      const v = changeValue(ch, pkg);
+      const v = changeValue(ch, pkg, cycle);
       if (v.closed) return;
       if (v.approved != null) approved += v.approved; else pending += v.assessed;
       if (!v.analysed) { unanalysed += v.value; const d = ch.discipline || 'Not broken down'; byDiscipline[d] = round2((byDiscipline[d] || 0) + v.value); }
@@ -167,12 +208,42 @@
     return { contractSum: round2(contractSum), approved: round2(approved), pending: round2(pending), cumulative, omissions: round2(omissions), additions: round2(additions), abortive: round2(abortive), risk: round2(risk), unanalysed: round2(unanalysed), contractorSubmitted: round2(contractorSubmitted), byDiscipline, adjusted: round2(contractSum + cumulative), pct: contractSum ? cumulative / contractSum : 0 };
   }
 
-  function logRows(pkg) {
+  // One row per change, with a cell for every stage in the project's own cycle.
+  function logRows(pkg, cycle) {
+    const cyc = normalizeCycle(cycle);
     return (pkg.changes || []).map(ch => {
-      const v = changeValue(ch, pkg), s = k => (ch.stages || []).find(x => x.kind === k) || {};
+      const v = changeValue(ch, pkg, cyc);
       const latest = latestStage(ch) || {};
-      return { id: ch.id, title: ch.title, reason: ch.reason, reasonRef: ch.reasonRef, dcr: s('DCR'), nov: s('NoV'), claim: s('Notice of Claim'), cr: s('CR'), vo: s('VO'), si: (ch.si || []), contractor: v.contractor, assessed: v.assessed, approved: v.approved, stage: latest.kind || '', status: latest.status || '', variance: v.contractor == null ? null : round2(v.contractor - v.assessed), chain: (ch.stages || []).map(x => `${x.kind} ${x.no || ''}`.trim()).join(' > ') };
+      const cells = {};
+      cyc.stages.forEach(s => { cells[s.id] = stageOf(ch, s.id) || {}; });
+      return {
+        id: ch.id, title: ch.title, reason: ch.reason, reasonRef: ch.reasonRef,
+        si: (ch.si || []), contractor: v.contractor, assessed: v.assessed, approved: v.approved,
+        cycle: cyc, cells, stages: ch.stages || [],
+        stage: latest.kind || '', stageId: latest.stageId || '', status: latest.status || '',
+        variance: v.contractor == null ? null : round2(v.contractor - v.assessed),
+        chain: (ch.stages || []).map(x => `${x.kind} ${x.no || ''}`.trim()).join(' > ')
+      };
     });
+  }
+
+  // Where every change in a project sits right now, by stage name.
+  function procedureSummary(project) {
+    const cyc = cycleOf(project);
+    const rows = cyc.stages.map(s => ({ id: s.id, name: s.name, count: 0, pending: 0, approved: 0, open: 0 }));
+    let approvedTotal = 0, pendingTotal = 0, closed = 0;
+    (project.packages || []).forEach(pkg => (pkg.changes || []).forEach(ch => {
+      const v = changeValue(ch, pkg, cyc);
+      if (v.closed) { closed++; return; }
+      const latest = latestStage(ch) || {};
+      const id = latest.stageId || (cyc.stages.find(s => s.name === latest.kind) || {}).id;
+      const row = rows.find(r => r.id === id) || rows[rows.length - 1];
+      if (row) { row.count++; row.open++; }
+      if (v.approved != null) { approvedTotal += v.approved; if (row) row.approved += v.approved; }
+      else { pendingTotal += v.assessed; if (row) row.pending += v.assessed; }
+    }));
+    rows.forEach(r => { r.approved = round2(r.approved); r.pending = round2(r.pending); });
+    return { cycle: cyc, rows, approved: round2(approvedTotal), pending: round2(pendingTotal), closed };
   }
 
   // Compares an original / revised take-off table with the BOQ.
@@ -231,10 +302,10 @@
       const raw = txt(row[lg.col.status]), status = statusOf(raw), reason = txt(row[lg.col.reason]);
       const stages = [];
       const dcr = reason.match(/DCR\s*-?\s*\d+/i);
-      if (dcr) stages.push({ kind: 'DCR', no: dcr[0], date: '', status: 'Approved', amount: money2(row[lg.col.est]), approved: '', letterRef: '', deltaReason: '' });
+      if (dcr) stages.push({ stageId: 'dcr', kind: 'DCR', no: dcr[0], date: '', status: 'Approved', amount: money2(row[lg.col.est]), approved: '', letterRef: '', deltaReason: '' });
       const vo = txt(row[lg.col.vo]), issued = /vo issued/i.test(raw);
-      stages.push({ kind: 'CR', no: cr, date: isoDate(row[lg.col.crDate]), status: issued ? 'Approved' : status, amount: money2(row[lg.col.est]), approved: '', letterRef: '', deltaReason: stages.length ? 'Imported from cost report' : '' });
-      if (vo || issued) stages.push({ kind: 'VO', no: vo, date: isoDate(row[lg.col.voDate]), status: issued ? 'Approved' : 'Draft', amount: typeof row[lg.col.aaa] === 'number' ? row[lg.col.aaa] : money2(row[lg.col.app]), approved: issued ? money2(row[lg.col.app]) : '', letterRef: '', deltaReason: 'Imported from cost report' });
+      stages.push({ stageId: 'cr', kind: 'CR', no: cr, date: isoDate(row[lg.col.crDate]), status: issued ? 'Approved' : status, amount: money2(row[lg.col.est]), approved: '', letterRef: '', deltaReason: stages.length ? 'Imported from cost report' : '' });
+      if (vo || issued) stages.push({ stageId: 'vo', kind: 'VO', no: vo, date: isoDate(row[lg.col.voDate]), status: issued ? 'Approved' : 'Draft', amount: typeof row[lg.col.aaa] === 'number' ? row[lg.col.aaa] : money2(row[lg.col.app]), approved: issued ? money2(row[lg.col.app]) : '', letterRef: '', deltaReason: 'Imported from cost report' });
       const n = k.changes.length + 1;
       k.changes.push({ id: `CE-${k.code.replace(/\W/g, '')}-${String(n).padStart(3, '0')}`.toUpperCase(), title: txt(row[lg.col.title]), description: '', reason: dcr ? 'Design Change' : /mail/i.test(reason) ? 'Client Change' : 'Other', reasonRef: reason, discipline: '', imported: true, contractorSubmitted: typeof row[lg.col.sub] === 'number' ? row[lg.col.sub] : null, abortive: { status: 'Not applicable' }, si: txt(row[lg.col.si]) && !/^no$/i.test(txt(row[lg.col.si])) ? [{ no: txt(row[lg.col.si]), date: isoDate(row[lg.col.siDate]), ref: '' }] : [], lines: [], stages });
     });
@@ -274,6 +345,7 @@
     throw new Error('No valid JSON found in the reply.');
   }
 
-  const api = { round2, num, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson, STAGE_ORDER };
+  const api = { round2, num, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
+    DEFAULT_STAGES, DEFAULT_STATUSES, PRESETS, normalizeCycle, cycleOf, stageById, stageName, stageIndex, stageOf, nextStage, requestStage, approvalStage, procedureSummary };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
