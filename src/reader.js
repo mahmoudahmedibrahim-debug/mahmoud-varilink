@@ -14,7 +14,7 @@
         const rng = XLSX.utils.decode_range(ws['!ref']);
         for (let r = 0; r <= Math.min(rng.e.r, 12000); r++) {
           const row = [];
-          for (let c = 0; c <= Math.min(rng.e.c, 40); c++) {
+          for (let c = 0; c <= Math.min(rng.e.c, 60); c++) {
             const cell = ws[XLSX.utils.encode_cell({ r, c })];
             if (!cell) { row[c] = null; continue; }
             if (cell.t === 'e') { errors++; row[c] = null; continue; }
@@ -97,7 +97,10 @@
     for (let r = 0; r < Math.min(rows.length, 60); r++) {
       const c = (rows[r] || []).map(v => T(v).toLowerCase());
       const at = re => c.findIndex(x => re.test(x));
-      const desc = at(/^(desc|type$)/), unit = at(/^unit/), qty = at(/^(qty|quantity)/), rate = at(/^(rate|u\/?p\b|unit ?price|price|u\.?r\b|s\/?r\b|unit rate)/);
+      const RATE = /^(rate|u\/?p\b|unit ?price|price|u\.?r\b|s\/?r\b|unit rate)/;
+      const desc = at(/^((item\s+)?desc|type$)/), qty = at(/^(qty|quantity)/), rate = at(RATE);
+      const unitExact = c.findIndex(x => x === 'unit');
+      const unit = unitExact >= 0 ? unitExact : c.findIndex(x => /^unit/.test(x) && !RATE.test(x));
       if (desc >= 0 && unit >= 0 && qty >= 0 && rate >= 0) return { row: r, item: at(/^item/), desc, unit, qty, rate, amount: at(/^(amount|total|t\/?p\b|total price|cost change)/), ref: at(/^(ref|remark)/) };
     }
     return null;
