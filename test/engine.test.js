@@ -107,3 +107,22 @@ test('the request stage finds the CR or NOC in a cycle', () => {
   assert.equal(E.requestStage({ stages: [{ id: 'a', name: 'NOC' }, { id: 'b', name: 'VO' }] }).name, 'NOC');
   assert.equal(E.requestStage({ stages: [{ id: 'a', name: 'VO' }, { id: 'b', name: 'Cost Assessment' }] }).name, 'Cost Assessment');
 });
+
+// BOQ merge: several priced files into one package.
+test('merge appends BOQ items and keeps the existing ones',()=>{
+  const r=E.mergeBoq([{code:'1.1',desc:'Pipes',unit:'m',qty:10,rate:5}],[{code:'2.1',desc:'Valves',unit:'No.',qty:2,rate:50}]);
+  assert.equal(r.added,1);assert.equal(r.count,2);
+  assert.equal(r.items[0].code,'1.1');assert.equal(r.items[1].code,'2.1');assert.equal(r.items[1].desc,'Valves');
+});
+test('merge suffixes a colliding code so nothing overwrites',()=>{
+  const r=E.mergeBoq([{code:'1.1',desc:'Pipes',qty:10}],[{code:'1.1',desc:'Landscape pipes',qty:7},{code:'1.1',desc:'Third file',qty:3}]);
+  assert.equal(r.added,2);assert.equal(r.count,3);
+  assert.deepEqual(r.items.map(i=>i.code),['1.1','1.1/2','1.1/3']);
+  assert.equal(r.items[1].desc,'Landscape pipes');
+  const again=E.mergeBoq(r.items,[{code:'1.1',desc:'Fourth',qty:1}]);
+  assert.deepEqual(again.items.map(i=>i.code),['1.1','1.1/2','1.1/3','1.1/4']);
+});
+test('merge on an empty package behaves like a first upload',()=>{
+  const r=E.mergeBoq([],[{code:'A',qty:1},{code:'B',qty:2}]);
+  assert.equal(r.added,2);assert.equal(r.count,2);assert.equal(r.items[0].code,'A');
+});
