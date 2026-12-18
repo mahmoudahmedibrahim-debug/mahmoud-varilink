@@ -31,17 +31,19 @@
       const ws = wb.Sheets[n], meta = (wb.Workbook && wb.Workbook.Sheets && wb.Workbook.Sheets[i]) || {};
       let errors = 0; const rows = [];
       if (ws['!ref']) {
-        const rng = XLSX.utils.decode_range(ws['!ref']);
-        for (let r = 0; r <= Math.min(rng.e.r, 12000); r++) {
-          const row = [];
-          for (let c = 0; c <= Math.min(rng.e.c, 60); c++) {
-            const cell = ws[XLSX.utils.encode_cell({ r, c })];
-            if (!cell) { row[c] = null; continue; }
-            if (cell.t === 'e') { errors++; row[c] = null; continue; }
-            row[c] = cell.v === undefined ? null : cell.v;
-          }
-          rows[r] = row;
-        }
+        // Walk the cells that exist rather than every address in the range: some certificates claim a million rows.
+        const decode = XLSX.utils.decode_cell || (a => { const m = /^([A-Z]+)([0-9]+)$/.exec(a) || []; const col = (m[1] || '').split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1; return { r: (Number(m[2]) || 1) - 1, c: col < 0 ? 0 : col }; });
+        Object.keys(ws).forEach(addr => {
+          if (addr.charCodeAt(0) === 33) return; // '!ref' and friends
+          const cell = ws[addr];
+          if (!cell || typeof cell !== 'object') return;
+          const p = decode(addr);
+          if (!p || p.r > 12000 || p.c > 60) return;
+          if (cell.t === 'e') { errors++; return; }
+          if (!rows[p.r]) rows[p.r] = [];
+          rows[p.r][p.c] = cell.v === undefined ? null : cell.v;
+        });
+        for (let r = 0; r < rows.length; r++) if (!rows[r]) rows[r] = [];
       }
       return { name: n, hidden: !!meta.Hidden, rows, errors };
     });
@@ -333,7 +335,8 @@
     const L = c => labels[c];
     const desc = find(x => /^(item\s+)?description$/.test(x)) >= 0 ? find(x => /^(item\s+)?description$/.test(x)) : find(x => /description$/.test(x));
     const unit = find(x => /(^|\s)unit$/.test(x) && !/unit rate|unit price/.test(x));
-    let qty = find(x => /(^|\s)boq quantity$/.test(x));
+    let qty = find(x => /(^|\s)total quantity$/.test(x));
+    if (qty < 0) qty = find(x => /(^|\s)boq quantity$/.test(x));
     if (qty < 0) qty = find(x => /(^|\s)(quantity|qty\.?)$/.test(x));
     let rate = find(x => /(^|\s)unit rate$/.test(x));
     if (rate < 0) rate = find(x => /(^|\s)rate$/.test(x));
@@ -383,6 +386,17 @@
       if (/sub-?total for basic scope/i.test(desc)) { const v = numAt(r); if (isN(v)) contractSum = v; inScope = false; return; }
       if (inScope && desc && !/^item$/i.test(desc)) { const v = numAt(r); if (isN(v) && v !== 0) scopes.push({ name: desc, amount: r2(v) }); }
     });
+    if (!scopes.length) {
+      // No "Value of Executed Work" block: take the named lines that carry an amount, skipping totals and adjustments.
+      (s.rows || []).forEach(r => {
+        if (!r) return;
+        const desc = T(r[1]) || T(r[0]);
+        if (!desc || /^(item|description)$/i.test(desc)) return;
+        if (/sub-?total|^total|cumulative|variations|provisional|material on|price adjustment|amendement|amendment/i.test(desc)) return;
+        const v = numAt(r);
+        if (isN(v) && v > 0) scopes.push({ name: desc, amount: r2(v) });
+      });
+    }
     if (contractSum == null && scopes.length) contractSum = r2(scopes.reduce((a, b) => a + b.amount, 0));
     return { scopes, contractSum: contractSum == null ? null : r2(contractSum), sheet: s.name };
   }
@@ -409,12 +423,10 @@
     if (out.coverSum != null) out.coverSum = r2(out.coverSum);
     return out;
   }
-  function parseIPC(book) {
-    const s = ipcSheet(book);
-    if (!s) return null;
-    const h = findIpcHeader(s.rows || []);
+  function ipcSheetParse(sh) {
+    const h = findIpcHeader(sh.rows || []);
     if (!h) return null;
-    const c = h.cols, rows = s.rows || [];
+    const c = h.cols, rows = sh.rows || [];
     const items = []; let fixation = 0, rateOnly = 0, divisions = 0, sections = 0;
     let scope = '', division = '', section = '', scopeCode = '', seq = {}, divNo = '';
     const divDeclared = {}, divItems = {};
@@ -438,7 +450,7 @@
         if (total == null) rateOnly++;
         if (divItems[division] == null) divItems[division] = 0;
         divItems[division] += total != null ? total : r2(qty * rate);
-        items.push({ code, desc, unit, qty, rate, amount: total != null ? total : r2(qty * rate), declared: total != null, scope: scope || '', division: division || '', section: section || '', discipline: '', band: '', ref: '' });
+        items.push({ code, desc, unit, qty, rate, amount: total != null ? total : r2(qty * rate), declared: total != null, scope: scope || '', division: division || '', section: section || '', discipline: '', band: '', ref: '', n: seq[key], divNo: divNo || '' });
         return;
       }
       if (!unit && weight != null) { fixation++; return; }
@@ -447,13 +459,33 @@
         return;
       }
     });
+    return { sheet: sh.name, items, fixation, rateOnly, divisions, sections, divDeclared, divItems };
+  }
+  function parseIPC(book) {
+    const sheets = (book.sheets || []).filter(s => s && !s.hidden && (s.rows || []).length && !/grand\s*summary|^cover|\bsummary\b/i.test(s.name));
+    const parsed = [];
+    sheets.forEach(sh => { const r = ipcSheetParse(sh); if (r && r.items.length) parsed.push(r); });
+    if (!parsed.length) return null;
+    const multi = parsed.length > 1;
+    const items = []; let fixation = 0, rateOnly = 0, divisions = 0, sections = 0;
+    const divDeclared = {}, divItems = {}, sheetsRead = [];
+    parsed.forEach(p => {
+      fixation += p.fixation; rateOnly += p.rateOnly; divisions += p.divisions; sections += p.sections;
+      Object.keys(p.divItems).forEach(d => { if (d) { divItems[d] = (divItems[d] || 0) + p.divItems[d]; divDeclared[d] = p.divDeclared[d]; } });
+      const tag = p.sheet.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
+      p.items.forEach(it => {
+        const code = multi ? (tag + '-' + (it.divNo ? it.divNo + '-' : '') + String(it.n).padStart(2, '0')) : it.code;
+        items.push(Object.assign({}, it, { code, sheet: p.sheet }));
+      });
+      sheetsRead.push({ sheet: p.sheet, items: p.items.length });
+    });
     const g = parseGrand(book);
     const total = r2(items.reduce((a, b) => a + b.qty * b.rate, 0));
     const declaredTotal = r2(items.reduce((a, b) => a + (b.declared ? b.amount : 0), 0));
     const rateOnlyValue = r2(items.reduce((a, b) => a + (b.declared ? 0 : b.qty * b.rate), 0));
     const undeclared = Object.keys(divItems).filter(d => d && !(divDeclared[d] > 0.005) && divItems[d] > 0.005)
       .map(d => ({ name: d, amount: r2(divItems[d]) }));
-    return { sheet: s.name, meta: ipcMeta(book), items, count: items.length, total, declaredTotal, rateOnlyValue, scopes: g.scopes, contractSum: g.contractSum, grandSheet: g.sheet,
+    return { sheet: parsed.length === 1 ? parsed[0].sheet : parsed.map(p => p.sheet).join(' + '), sheets: sheetsRead, multi, meta: ipcMeta(book), items, count: items.length, total, declaredTotal, rateOnlyValue, scopes: g.scopes, contractSum: g.contractSum, grandSheet: g.sheet,
       stats: { fixation, rateOnly, divisions, sections, undeclared } };
   }
 
