@@ -56,3 +56,54 @@ test('new built-up rate still carries OH&P', () => {
   const c = E.computeLine({ id: 'n', action: 'Addition', unit: 'm2', scope: 'partial', takeoffQty: 2, rateSource: 'New', breakdown: [{ cat: 'Supply', item: 'x', unit: 'm2', qty: 1, rate: 1000 }] }, pkg, { types: [] });
   assert.equal(c.rate, 1300);
 });
+
+// ---- v2: per-project procedure cycle ----
+test('a project without a cycle falls back to DCR, CR, VO', () => {
+  const c = E.cycleOf({});
+  assert.deepEqual(c.stages.map(s => s.name), ['DCR', 'CR', 'VO']);
+  assert.equal(c.approvalStage, 'vo');
+});
+
+test('cycle keeps custom names and order', () => {
+  const c = E.cycleOf({ cycle: { stages: [{ id: 'a', name: 'VO' }, { id: 'b', name: 'Cost Assessment' }, { id: 'c', name: 'Negotiation' }, { id: 'd', name: 'Approved' }] } });
+  assert.deepEqual(c.stages.map(s => s.name), ['VO', 'Cost Assessment', 'Negotiation', 'Approved']);
+  assert.equal(E.approvalStage(c).name, 'Approved');
+  assert.equal(E.nextStage(c, 'a').name, 'Cost Assessment');
+  assert.equal(E.nextStage(c, 'd'), null);
+});
+
+test('approved value comes from the approval stage of the project cycle', () => {
+  const pkg = { contract: { type: 'Lump Sum', markupPct: 30, riskPct: 10 }, boq: [] };
+  const cyc = { stages: [{ id: 'vo', name: 'VO' }, { id: 'ap', name: 'Approved' }], approvalStage: 'ap' };
+  const ch = { lines: [], stages: [{ stageId: 'vo', kind: 'VO', status: 'Approved', amount: 500, approved: 500 }, { stageId: 'ap', kind: 'Approved', status: 'Approved', amount: 480, approved: 480 }] };
+  assert.equal(E.changeValue(ch, pkg, cyc).approved, 480);
+});
+
+test('log rows carry a cell for each stage of the cycle', () => {
+  const pkg = { contract: { type: 'Lump Sum' }, boq: [], changes: [{ id: 'C1', title: 't', stages: [{ stageId: 'n1', kind: 'NOC', no: 'NOC-1', status: 'Draft' }] }] };
+  const cyc = { stages: [{ id: 'n1', name: 'NOC' }, { id: 'n2', name: 'Cost Assessment' }], approvalStage: 'n2' };
+  const rows = E.logRows(pkg, cyc);
+  assert.equal(rows[0].cells.n1.no, 'NOC-1');
+  assert.deepEqual(rows[0].cells.n2, {});
+});
+
+test('procedure summary counts changes by their current stage', () => {
+  const project = {
+    cycle: { stages: [{ id: 'vo', name: 'VO' }, { id: 'ca', name: 'Cost Assessment' }], approvalStage: 'ca' },
+    packages: [{ contract: { type: 'Lump Sum' }, boq: [], changes: [
+      { id: 'A', lines: [], stages: [{ stageId: 'vo', kind: 'VO', status: 'Draft', amount: 100 }] },
+      { id: 'B', lines: [], stages: [{ stageId: 'ca', kind: 'Cost Assessment', status: 'Approved', amount: 200, approved: 200 }] }
+    ] }]
+  };
+  const s = E.procedureSummary(project);
+  assert.equal(s.rows[0].count, 1);
+  assert.equal(s.rows[1].count, 1);
+  assert.equal(s.approved, 200);
+  assert.equal(s.pending, 100);
+});
+
+test('the request stage finds the CR or NOC in a cycle', () => {
+  assert.equal(E.requestStage({ stages: [{ id: 'a', name: 'DCR' }, { id: 'b', name: 'CR' }, { id: 'c', name: 'VO' }] }).name, 'CR');
+  assert.equal(E.requestStage({ stages: [{ id: 'a', name: 'NOC' }, { id: 'b', name: 'VO' }] }).name, 'NOC');
+  assert.equal(E.requestStage({ stages: [{ id: 'a', name: 'VO' }, { id: 'b', name: 'Cost Assessment' }] }).name, 'Cost Assessment');
+});
