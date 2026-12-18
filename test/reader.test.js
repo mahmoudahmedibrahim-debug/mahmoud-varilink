@@ -28,3 +28,38 @@ test('a plain Rate and Amount header still parses as before',()=>{
   assert.equal(t.rows[0].rate,100);
   assert.equal(t.rows[0].amount,200);
 });
+
+// Header variants from real Egyptian BOQ sheets.
+test('Item Description header is found, plain Description and Type still work',()=>{
+  const a=R.parseTable(sheet('BOQ',[['Item','Item Description','Unit','Qty','Rate','Amount'],[1,'Blinding concrete','m3',4,900,3600]]));
+  assert.equal(a.rows.length,1);
+  assert.equal(a.rows[0].desc,'Blinding concrete');
+  assert.equal(a.rows[0].rate,900);
+  const b=R.parseTable(sheet('BOQ',[['Item','Description','Unit','Qty','Rate','Amount'],[1,'Blinding concrete','m3',4,900,3600]]));
+  assert.equal(b.rows[0].desc,'Blinding concrete');
+  const c=R.parseTable(sheet('BOQ',[['Item','Type','Unit','Qty','Rate','Amount'],[1,'Blinding concrete','m3',4,900,3600]]));
+  assert.equal(c.rows[0].desc,'Blinding concrete');
+});
+test('a Unit Rate column is never read as the unit column',()=>{
+  const t=R.parseTable(sheet('BOQ',[['Item','Description','Unit Rate','Unit','Qty','Rate','Amount'],[1,'Excavation',1200,'m3',10,1200,12000]]));
+  assert.equal(t.rows[0].unit,'m3');
+  assert.equal(t.rows[0].rate,1200);
+  assert.equal(t.rows[0].qty,10);
+  const only=R.parseTable(sheet('BOQ',[['Item','Description','Unit Rate','Qty','Amount'],[1,'Excavation',1200,10,12000]]));
+  assert.equal(only,null);
+});
+test('wide sheets keep columns past 40, so a far-right rate column is read',()=>{
+  const XLSX=require('xlsx');
+  const row=(desc,unit,qty,rate)=>{const r=new Array(52).fill(null);r[1]=1;r[2]=desc;r[4]=unit;r[5]=qty;r[45]='Unit Rate';return r};
+  const header=new Array(52).fill(null);header[1]='Item';header[2]='Description';header[4]='Unit';header[5]='Qty';header[45]='Unit Rate';header[50]='Price';
+  const data=new Array(52).fill(null);data[1]=1;data[2]='Sewer line 200 mm';data[4]='m';data[5]=120;data[45]=450;data[50]=54000;
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([header,data]),'BOQ');
+  const buf=XLSX.write(wb,{type:'array',bookType:'xlsx'});
+  const book=R.bookFrom(XLSX,new Uint8Array(buf),'wide.xlsx');
+  const t=R.parseTable(book.sheets[0]);
+  assert.ok(t,'table not found on a wide sheet');
+  assert.equal(t.rows.length,1);
+  assert.equal(t.rows[0].rate,450);
+  assert.equal(t.rows[0].qty,120);
+  assert.equal(t.rows[0].unit,'m');
+});
