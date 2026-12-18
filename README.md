@@ -15,7 +15,7 @@ Built for the AAA Cost Code AI Challenge 2026.
 
 ## Company access code
 
-The editor opens behind a company access code, asked once per browser: **AAA-VARILINK-2026**. Change it in `src/config.js` (`accessCode`) and rebuild.
+The editor opens behind a company access code, asked once per browser: **AAA-VARILINK-MAE-2027**. Change it in `src/config.js` (`accessCode`) and rebuild.
 
 This is a client-side gate: it keeps the projects list out of casual view, but the shared record itself is a public, unauthenticated document, so the code does not secure the data. Owner report links (`#r-...`) are deliberately not gated.
 
