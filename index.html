@@ -1147,6 +1147,29 @@ window.VARILINK_CONFIG = {
     if (contractSum == null && scopes.length) contractSum = r2(scopes.reduce((a, b) => a + b.amount, 0));
     return { scopes, contractSum: contractSum == null ? null : r2(contractSum), sheet: s.name };
   }
+  function ipcMeta(book) {
+    const out = { code: '', name: '', contractor: '', invoice: '', project: '', contractType: '', coverSum: null };
+    const grab = (r, from) => { for (let c = (from || 0); c < r.length; c++) { const v = r[c]; if (v != null && T(v) !== '') return v; } return null; };
+    book.sheets.slice(0, 3).forEach(sh => {
+      (sh.rows || []).slice(0, 60).forEach(r => {
+        if (!r) return;
+        for (let c = 0; c < r.length; c++) {
+          const v = T(r[c]); if (!v) continue;
+          const val = () => { const g = grab(r, c + 1); return g == null ? '' : T(g); };
+          if (!out.code && /^contract\s*ref/i.test(v)) out.code = val();
+          else if (!out.name && /^contract\s*name/i.test(v)) out.name = val();
+          else if (!out.contractor && /^contractor\s*:?\s*$/i.test(v)) out.contractor = val();
+          else if (!out.project && /^project\b/i.test(v)) out.project = val();
+          else if (!out.invoice && /^invoice\b/i.test(v)) out.invoice = val();
+          else if (!out.contractType && /^contract\s*type/i.test(v)) out.contractType = val();
+          else if (out.coverSum == null && /original\s*contract\s*sum/i.test(v)) { const g = grab(r, c + 1); if (isN(g)) out.coverSum = g; }
+        }
+      });
+    });
+    if (!out.code) { const m = String(book.name || '').match(/PKG\s*#?\s*([0-9]+[A-Za-z]?)/i); if (m) out.code = 'PKG#' + m[1]; }
+    if (out.coverSum != null) out.coverSum = r2(out.coverSum);
+    return out;
+  }
   function parseIPC(book) {
     const s = ipcSheet(book);
     if (!s) return null;
@@ -1191,7 +1214,7 @@ window.VARILINK_CONFIG = {
     const rateOnlyValue = r2(items.reduce((a, b) => a + (b.declared ? 0 : b.qty * b.rate), 0));
     const undeclared = Object.keys(divItems).filter(d => d && !(divDeclared[d] > 0.005) && divItems[d] > 0.005)
       .map(d => ({ name: d, amount: r2(divItems[d]) }));
-    return { sheet: s.name, items, count: items.length, total, declaredTotal, rateOnlyValue, scopes: g.scopes, contractSum: g.contractSum, grandSheet: g.sheet,
+    return { sheet: s.name, meta: ipcMeta(book), items, count: items.length, total, declaredTotal, rateOnlyValue, scopes: g.scopes, contractSum: g.contractSum, grandSheet: g.sheet,
       stats: { fixation, rateOnly, divisions, sections, undeclared } };
   }
 
@@ -1762,7 +1785,7 @@ ${state.projects.map(p=>{const c0=E.cycleOf(p),s=p.packages.map(k=>E.packageSumm
 <p class="small muted">${window.Store.mode==='shared'?'Everyone who opens this link works on the same projects.':'This copy is working in this browser alone; the shared record is unreachable.'} Use sample or anonymised data only. Save a project file to keep a copy of your own.</p>`}
 function projectView(){const p=P(),c0=E.cycleOf(p),sums=p.packages.map(k=>({k,s:E.packageSummary(k,c0)}));const t=f=>sums.reduce((a,x)=>a+x.s[f],0);
  return `<div class="row between"><div class="stack" style="gap:4px"><h1>${esc(p.name)}</h1><p class="muted">${esc(p.client)} · ${esc(p.currency)} ${p.sample?'<span class="sample">Sample data</span>':''}</p></div>
- <div class="row"><button class="btn primary" data-act="newPackage">New package</button><button class="btn" data-act="exportProjectLog">Export variation summary</button><button class="btn" data-act="exportJson">Save project file</button></div></div>
+ <div class="row"><label class="btn">Import IPC<input type="file" accept=".xlsx,.xls" hidden data-act="smart" data-hint="ipc"></label><button class="btn primary" data-act="newPackage">New package</button><button class="btn" data-act="exportProjectLog">Export variation summary</button><button class="btn" data-act="exportJson">Save project file</button></div></div>
  <div class="titleblock"><div><span class="tb-label">Project</span><span class="tb-val">${esc(p.name)}</span></div><div><span class="tb-label">Contract sum</span><span class="tb-val mono">${money(t('contractSum'))}</span></div><div><span class="tb-label">Approved (committed)</span><span class="tb-val mono">${money(t('approved'))}</span></div><div><span class="tb-label">Uncommitted</span><span class="tb-val mono">${money(t('uncommitted'))}</span></div><div><span class="tb-label">Adjusted contract sum</span><span class="tb-val mono">${money(t('adjusted'))}</span></div></div>
  <div class="scroll"><table><thead><tr><th>Package</th><th>Name</th><th>Contractor</th><th>Contract</th><th class="num">Contract sum</th><th class="num">Omissions</th><th class="num">Additions</th><th class="num">Abortive</th><th class="num">Approved (committed)</th><th class="num">Uncommitted</th><th class="num">Adjusted</th><th class="num">% approved</th></tr></thead><tbody>
  ${sums.map(({k,s})=>`<tr class="link" data-open-package="${k.id}"><td><strong>${esc(k.code)}</strong></td><td>${esc(k.name)}</td><td>${esc(k.contractor)}</td><td>${esc(k.contract.type)}</td><td class="num">${money(s.contractSum)}</td><td class="num omit">${money(s.omissions)}</td><td class="num add">${money(s.additions)}</td><td class="num abort">${money(s.abortive)}</td><td class="num">${money(s.approved)}</td><td class="num">${money(s.uncommitted)}</td><td class="num">${money(s.adjusted)}</td><td class="num">${(s.pct*100).toFixed(2)}%</td></tr>`).join('')}
@@ -1905,6 +1928,50 @@ function applyCR(cr,file){const k=K();if(!k.types||!k.types.length)k.types=cr.ma
  c.lines=cr.lines.map(l=>({id:uid('l'),action:l.action,desc:l.desc,unit:l.unit,discipline:l.discipline,scope:'partial',boqCode:'',takeoffQty:l.perType?'':l.qty,perType:l.perType||undefined,rateSource:'Manual',rate:l.rate,rateNote:l.ref?'From the form: '+l.ref:'Rate from the form',source:'Form',verified:true}));
  const rq=E.requestStage(E.cycleOf(P())),st=(c.stages=c.stages||[]).find(s=>(s.stageId||s.kind)===rq.id||s.kind===rq.name);if(st){st.no=cr.no;st.date=cr.date||st.date;st.amount=E.num(cr.value)}else c.stages.push({stageId:rq.id,kind:rq.name,no:cr.no,date:cr.date,status:'Draft',amount:E.num(cr.value),approved:'',letterRef:'',deltaReason:c.stages.length?'From the CR form':''});
  save();view={p:view.p,k:view.k,c:c.id,tab:'scope'};addDoc(file,'CR form',{}).then(()=>{try{location.hash='v-'+[view.p,view.k,view.c.toLowerCase(),view.tab].join('-')}catch(e){}render()});render();toast(cr.no+' read into '+c.id)}
+async function ipcImport(file){
+ const p=P();if(!p)return toast('Open a project first.');
+ const buf=await file.arrayBuffer();const book=Rd.bookFrom(XLSX,buf,file.name);const ipc=Rd.parseIPC(book);
+ if(!ipc||!ipc.count)return toast('No priced BOQ found in '+file.name+'.');
+ const m=ipc.meta||{};const un=ipc.stats.undeclared.reduce((a,b)=>a+b.amount,0);
+ const cur=K();
+ const opts=[['new','Create a new package'+(m.code?' ('+esc(m.code)+')':'')+' from this IPC']].concat(p.packages.map(pk=>[pk.id,esc((pk.code||'—')+' · '+(pk.name||''))+(pk.boq&&pk.boq.length?' ('+pk.boq.length+' items)':'')]));
+ const pre=cur?cur.id:'new';
+ const d=await ask('<h2>Interim payment certificate</h2>'
+  +'<p><strong>'+ipc.count+' BOQ items</strong> from '+esc(ipc.sheet)+' · quantity × rate '+money(ipc.total)+(ipc.stats.rateOnly?' ('+ipc.stats.rateOnly+' items carry a rate only)':'')+'<br>'
+  +'Contract sum '+(ipc.contractSum!=null?money(ipc.contractSum):'not found in the file')+(ipc.scopes.length?' · '+ipc.scopes.length+' scopes':'')+'<br>'
+  +ipc.stats.fixation+' fixation rows skipped · '+ipc.stats.divisions+' divisions · '+ipc.stats.sections+' sections</p>'
+  +(m.code||m.contractor||m.invoice?'<p class="small muted">In the file: '+esc([m.code,m.name,m.contractor,m.invoice].filter(Boolean).join(' · '))+'</p>':'')
+  +(ipc.stats.undeclared.length?'<div class="alert">'+ipc.stats.undeclared.length+' divisions carry items but no contract total ('+money(un)+'): '+esc(ipc.stats.undeclared.map(u=>u.name.replace(/^Division\s*/i,'')).join('; '))+'</div>':'')
+  +'<label class="field"><span>Put these items in</span><select name="vl_target">'+opts.map(([v,l])=>'<option value="'+v+'" '+(v===pre?'selected':'')+'>'+l+'</option>').join('')+'</select></label>'
+  +'<label class="field"><span>If the package already has BOQ items</span><select name="vl_mode"><option value="add">Add to them</option><option value="replace">Replace them</option></select></label>'
+  +'<p class="small muted">Only the BOQ items and the contract amount are filled. Changes, variation orders, clauses, contract types and everything else in the package are left untouched.</p>');
+ if(!d)return;
+ let k=d.target==='new'?null:p.packages.find(x=>x.id===d.target);
+ const made=!k;
+ if(made){k={id:uid('k'),code:m.code||'PKG',name:m.name||file.name.replace(/\.(xlsx|xls)$/i,''),contractor:m.contractor||'',contractAmount:null,
+   contract:{type:/lump/i.test(m.contractType||'')?'Lump Sum':/re-?meas/i.test(m.contractType||'')?'Re-measured':/design/i.test(m.contractType||'')?'Design & Build':/cost/i.test(m.contractType||'')?'Cost Plus':/other/i.test(m.contractType||'')?'Other':'Lump Sum',typeOther:'',markupPct:30,riskPct:10,vatPct:14,designFeesIncluded:'No',iftIsIfc:'Yes',geotech:'Yes',pricingClause:'',paymentClause:'',notes:''},
+   docs:[],boq:[],changes:[],clauses:[],types:[],vos:[]};p.packages.push(k)}
+ const before=k.boq.length;let added=0;
+ if(d.mode==='add'&&before){const mg=E.mergeBoq(k.boq,ipc.items);k.boq=mg.items;added=mg.added}else{k.boq=ipc.items;added=ipc.items.length}
+ if(ipc.contractSum!=null)k.contractAmount=ipc.contractSum;
+ k.ipc={file:file.name,date:today(),sheet:ipc.sheet,scopes:ipc.scopes,contractSum:ipc.contractSum,count:ipc.count,total:ipc.total,stats:ipc.stats,meta:m};
+ k.docs.push({category:'Interim payment certificate',name:file.name,rev:'',date:today()});
+ save();go({p:p.id,k:k.id,tab:'boq'});
+ return toast((made?'Package '+(k.code||'')+' created. ':'')+added+' BOQ items '+(d.mode==='add'&&before?'added':'imported')+(before?' (package now holds '+k.boq.length+', was '+before+')':'')+'. Contract sum '+(ipc.contractSum!=null?money(ipc.contractSum):'unchanged')+'.');
+}
+async function appendBoqs(files){
+ const k=K();if(!k)return toast('Open a package first.');
+ let added=0,ok=0;const failed=[];
+ for(const f of files){
+  try{const buf=await f.arrayBuffer();const book=Rd.bookFrom(XLSX,buf,f.name);const bq=Rd.parseBOQ(book);
+   if(!bq||!bq.items.length){failed.push(f.name);continue}
+   const mg=E.mergeBoq(k.boq,bq.items);k.boq=mg.items;added+=mg.added;ok++;
+   k.docs.push({category:'Stamped BOQ',name:f.name,rev:'',date:today()});
+  }catch(e){failed.push(f.name)}
+ }
+ save();render();
+ toast(ok+' file'+(ok===1?'':'s')+' merged, '+added+' item'+(added===1?'':'s')+' added. The package now holds '+k.boq.length+' BOQ items.'+(failed.length?'. Not read: '+failed.join(', '):''));
+}
 async function smartOne(file,hint){const ext=(file.name.split('.').pop()||'').toLowerCase(),k=K(),c=C(),buf=await file.arrayBuffer();
  if(ext==='msg'){const m=Rd.msgFrom(XLSX,buf);if(!c){if(!k)return toast('Open a package first.');const r=await addLibrary(file,'Queries');view.tab='contract';render();return toast('Saved as a query with '+r.chunks+' sections.')}await addDoc(file,'Email',{subject:m.subject,from:m.from,note:m.body});view.tab='docs';render();return toast('Email saved with this change.')}
  if(ext==='pdf'){const r=await pdfText(new File([buf],file.name));const words=r.text.trim().split(/\s+/).length,scanned=words<r.pages*8;
@@ -1914,8 +1981,8 @@ async function smartOne(file,hint){const ext=(file.name.split('.').pop()||'').to
   if(c){const kind=hint==='assessment'?'Contractor assessment':hint==='drawings'?'New drawing':'Drawing or document';await addDoc(file,kind,{note:scanned?'Scanned PDF':''});if(hint==='assessment'){const key=c.docs[c.docs.length-1].key;c.assessment=c.assessment||{file:file.name,date:today(),key,rows:[],total:0,unmatched:[]};save();view.tab='compare';render();return toast('Saved. Use Read a scanned assessment with AI to extract the prices.')}view.tab='docs';render();return toast('PDF saved with this change.')}
   if(k){k.docs.push({category:'Specifications',name:file.name,rev:'',date:today()});save();return toast('PDF registered in this package.')}return toast('Open a package first.')}
  if(ext==='xls'||ext==='xlsx'||ext==='xlsm'){const book=Rd.bookFrom(XLSX,buf,file.name);
- if(hint==='ipc'){if(!k)return toast('Open a package first.');const ipc=Rd.parseIPC(book);if(!ipc||!ipc.count)return toast('No priced BOQ found in '+file.name+'.');const un=ipc.stats.undeclared.reduce((a,b)=>a+b.amount,0);const d=await ask('<h2>Interim payment certificate</h2><p><strong>'+ipc.count+' BOQ items</strong> from '+esc(ipc.sheet)+' · quantity × rate '+money(ipc.total)+(ipc.stats.rateOnly?' ('+ipc.stats.rateOnly+' items carry a rate only, no amount)':'')+'<br>Contract sum '+(ipc.contractSum!=null?money(ipc.contractSum):'not found')+(ipc.scopes.length?' · '+ipc.scopes.length+' scopes':'')+'<br>'+ipc.stats.fixation+' fixation rows skipped · '+ipc.stats.divisions+' divisions · '+ipc.stats.sections+' sections</p>'+(ipc.stats.undeclared.length?'<div class="alert">'+ipc.stats.undeclared.length+' divisions carry items but no contract total ('+money(un)+'): '+esc(ipc.stats.undeclared.map(u=>u.name.replace(/^Division\s*/i,'')).join('; '))+'</div>':'')+'<p class="small muted">This replaces the BOQ items in this package and sets its contract sum.'+(k.boq.length?' The package currently has '+k.boq.length+' items.':'')+'</p>');if(!d)return;const before=k.boq.length;k.boq=ipc.items;if(ipc.contractSum!=null)k.contractAmount=ipc.contractSum;k.ipc={file:file.name,date:today(),sheet:ipc.sheet,scopes:ipc.scopes,contractSum:ipc.contractSum,count:ipc.count,total:ipc.total,stats:ipc.stats};k.docs.push({category:'Interim payment certificate',name:file.name,rev:'',date:today()});view.tab='boq';save();render();return toast(ipc.count+' BOQ items imported from '+file.name+' (was '+before+'). Contract sum '+(ipc.contractSum!=null?money(ipc.contractSum):'unchanged')+'.')}
-  if(hint==='report'||(!k)){const r=E.parseCostReport(book.sheets);const id=uid('p');const d=await ask('<h2>Import cost report</h2><p>Found '+r.packages.length+' packages and '+r.rowsRead+' logged changes.'+(r.unmatched.length?' Not matched: '+esc(r.unmatched.join(', '))+'.':'')+' The data stays in this browser.</p>'+'<p class="small muted">Packages import at log value and without BOQ items. Upload each package BOQ in its BOQ tab.</p>'+dInput('name','Project name','')+dInput('client','Client','')+dInput('currency','Currency','EGP')+dInput('markup','OH&P % on new rates','30'));if(d){r.packages.forEach(pk=>{pk.contract=pk.contract||{};if(!E.num(pk.contract.markupPct))pk.contract.markupPct=E.num(d.markup)||30;pk.boq=pk.boq||[]});state.projects.push({id,name:d.name,client:d.client,currency:d.currency,packages:r.packages});save();go({p:id})}return}
+ if(hint==='ipc')return await ipcImport(file);
+ if(hint==='report'||(!k)){const r=E.parseCostReport(book.sheets);const id=uid('p');const d=await ask('<h2>Import cost report</h2><p>Found '+r.packages.length+' packages and '+r.rowsRead+' logged changes.'+(r.unmatched.length?' Not matched: '+esc(r.unmatched.join(', '))+'.':'')+' The data stays in this browser.</p>'+'<p class="small muted">Packages import at log value and without BOQ items. Upload each package BOQ in its BOQ tab.</p>'+dInput('name','Project name','')+dInput('client','Client','')+dInput('currency','Currency','EGP')+dInput('markup','OH&P % on new rates','30'));if(d){r.packages.forEach(pk=>{pk.contract=pk.contract||{};if(!E.num(pk.contract.markupPct))pk.contract.markupPct=E.num(d.markup)||30;pk.boq=pk.boq||[]});state.projects.push({id,name:d.name,client:d.client,currency:d.currency,packages:r.packages});save();go({p:id})}return}
   const g=Rd.classify(book,c?'change':'package');let kind=hint&&hint!=='contract'?hint:g.kind;
   if(g.kind==='cr'&&hint!=='assessment'&&hint!=='boq')kind='cr';
   const boq=g.boq||Rd.parseBOQ(book);
@@ -1931,7 +1998,7 @@ async function smartOne(file,hint){const ext=(file.name.split('.').pop()||'').to
   return}
  if(c){await addDoc(file,'Document',{});view.tab='docs';render();return toast('File saved with this change.')}
  toast('Open a package or change first.')}
-async function smartFiles(files,hint){for(const f of files){try{await smartOne(f,hint)}catch(e){console.warn('smart',e);toast(e.message||('Could not read '+f.name))}}}
+async function smartFiles(files,hint){if(hint==='boqadd'&&files.length>1)return appendBoqs(files);for(const f of files){try{await smartOne(f,hint)}catch(e){console.warn('smart',e);toast(e.message||('Could not read '+f.name))}}}
 ['dragover','drop'].forEach(n=>document.addEventListener(n,e=>{if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')){e.preventDefault();if(n==='drop')smartFiles([...e.dataTransfer.files])}}));
 
 
