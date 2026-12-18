@@ -363,7 +363,23 @@
     throw new Error('No valid JSON found in the reply.');
   }
 
-  const api = { round2, num, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, changeState, onStage, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
+  // Append priced BOQ items to an existing list. A code that already exists gets /2, /3, ... so nothing collides.
+  function mergeBoq(existing, incoming) {
+    const items = (existing || []).slice();
+    const seen = new Set(items.map(b => String(b && b.code)));
+    let added = 0;
+    (incoming || []).forEach(it => {
+      if (!it) return;
+      let code = String(it.code == null || it.code === '' ? 'X' : it.code);
+      if (seen.has(code)) { let n = 2; while (seen.has(code + '/' + n)) n++; code = code + '/' + n; }
+      seen.add(code);
+      items.push({ ...it, code });
+      added++;
+    });
+    return { items, added, count: items.length };
+  }
+
+  const api = { round2, num, mergeBoq, measurementBasis, findBoq, rateFor, computeLine, computeChange, changeValue, changeState, onStage, chainChecks, boqOveromissions, packageSummary, logRows, latestStage, compareTakeoff, parseCostReport, parseAiJson,
     DEFAULT_STAGES, DEFAULT_STATUSES, PRESETS, normalizeCycle, cycleOf, stageById, stageName, stageIndex, stageOf, nextStage, requestStage, approvalStage, procedureSummary };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
