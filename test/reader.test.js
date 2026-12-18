@@ -141,3 +141,46 @@ test('IPC cover page supplies the package code, contractor and contract type',()
   assert.equal(r.meta.coverSum,1000);
   assert.match(r.meta.invoice,/Interim Payment Certificate/);
 });
+
+// Cells that arrive as text: currency, thousands separators, trailing punctuation.
+test('numbers written as text are read: currency, separators, trailing colon',()=>{
+  const t=R.parseTable(sheet('BOQ',[['Item','Description','Unit','Qty','Rate','Amount'],
+    [1,'Excavation','m3','1,200','120.50','144,600.00'],
+    [2,'Blinding','m3','25,000','123.0098:','3,075,245.00'],
+    [3,'Deductible','m3','(1,200)','100','(120,000)']]));
+  assert.equal(t.rows.length,3);
+  assert.equal(t.rows[0].qty,1200);
+  assert.equal(t.rows[0].rate,120.5);
+  assert.equal(t.rows[0].amount,144600);
+  assert.equal(t.rows[1].qty,25000);
+  assert.equal(t.rows[1].rate,123.0098);
+  assert.equal(t.rows[1].amount,3075245);
+  assert.equal(t.rows[2].qty,-1200);
+  assert.equal(t.rows[2].amount,-120000);
+});
+test('an IPC whose quantities and rates are text still imports and reconciles',()=>{
+  const rows=ipcRows(0).map(r=>r.slice());
+  // turn the first item's cells into the text forms seen in real certificates
+  const i=rows.findIndex(r=>r&&r[1]==='By cubic meter, cutting at all types of soil');
+  rows[i][3]='25,000';rows[i][4]='123.0098:';rows[i][5]='3,075,245.00';
+  const book={name:'ipc.xlsx',sheets:[sheet('SOD BOQ',rows),sheet('Grand Summary',ipcGrand())]};
+  const r=R.parseIPC(book);
+  assert.equal(r.count,3);
+  const it=r.items.find(x=>/cutting at all types/.test(x.desc));
+  assert.equal(it.qty,25000);
+  assert.equal(it.rate,123.0098);
+  assert.equal(it.amount,3075245);
+  assert.equal(r.declaredTotal,Math.round((3075245+45000)*100)/100);
+});
+test('an IPC with no scope rows and no Grand Summary still produces usable codes',()=>{
+  const rows=ipcRows(0).filter(r=>!r||r[1]!=='Infrastructure');
+  const book={name:'ATRIUM - PKG#1 - IPC#1.xlsx',sheets:[sheet('SOD BOQ',rows)]};
+  const r=R.parseIPC(book);
+  assert.ok(r);
+  assert.equal(r.contractSum,null);
+  assert.deepEqual(r.scopes,[]);
+  assert.equal(r.count,3);
+  assert.match(r.items[0].code,/^BOQ-31-01$/);
+  assert.equal(r.items[0].scope,'');
+  assert.match(r.items[0].division,/Division 31/);
+});
