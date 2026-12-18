@@ -97,8 +97,8 @@
     for (let r = 0; r < Math.min(rows.length, 60); r++) {
       const c = (rows[r] || []).map(v => T(v).toLowerCase());
       const at = re => c.findIndex(x => re.test(x));
-      const desc = at(/^(desc|type$)/), unit = at(/^unit/), qty = at(/^(qty|quantity)/), rate = at(/^rate/);
-      if (desc >= 0 && unit >= 0 && qty >= 0 && rate >= 0) return { row: r, item: at(/^item/), desc, unit, qty, rate, amount: at(/^(amount|total|cost change)/), ref: at(/^(ref|remark)/) };
+      const desc = at(/^(desc|type$)/), unit = at(/^unit/), qty = at(/^(qty|quantity)/), rate = at(/^(rate|u\/?p\b|unit ?price|price|u\.?r\b|s\/?r\b|unit rate)/);
+      if (desc >= 0 && unit >= 0 && qty >= 0 && rate >= 0) return { row: r, item: at(/^item/), desc, unit, qty, rate, amount: at(/^(amount|total|t\/?p\b|total price|cost change)/), ref: at(/^(ref|remark)/) };
     }
     return null;
   }
