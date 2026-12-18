@@ -783,6 +783,26 @@ window.VARILINK_CONFIG = {
 (function (root) {
   const T = v => (v == null ? '' : String(v)).replace(/\s+/g, ' ').trim();
   const isN = v => typeof v === 'number' && Number.isFinite(v);
+  // A cell as a number: real numbers pass through; strings lose currency, separators, spaces and trailing junk.
+  const numLike = v => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (v == null) return null;
+    let s = String(v).replace(/\u00a0/g, ' ').trim();
+    if (!s) return null;
+    let neg = false;
+    if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
+    s = s.replace(/[^0-9.,\-]/g, '');
+    const hasDot = s.includes('.'), hasComma = s.includes(',');
+    if (hasDot && hasComma && s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.'); // 1.234.567,89
+    else s = s.replace(/,/g, '');
+    if (!/[0-9]/.test(s)) return null;
+    if ((s.match(/\./g) || []).length > 1) { const i = s.lastIndexOf('.'); s = s.slice(0, i).replace(/\./g, '') + s.slice(i); }
+    const m = s.match(/-?[0-9]*\.?[0-9]+/);
+    if (!m) return null;
+    const n = Number(m[0]);
+    if (!Number.isFinite(n)) return null;
+    return neg ? -n : n;
+  };
   const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
 
   /* ---------- workbook loading ---------- */
@@ -895,8 +915,8 @@ window.VARILINK_CONFIG = {
     let band = null, division = null, section = '', parent = '';
     sheet.rows.slice(h.row + 1).forEach(row => {
       if (!row) return;
-      const desc = T(row[h.desc]), unit = T(row[h.unit]), qty = row[h.qty], rate = row[h.rate], amount = h.amount >= 0 ? row[h.amount] : null;
-      if (!desc && !isN(amount)) return;
+      const desc = T(row[h.desc]), unit = T(row[h.unit]), qty = numLike(row[h.qty]), rate = numLike(row[h.rate]), amount = h.amount >= 0 ? numLike(row[h.amount]) : null;
+      if (!desc && amount == null) return;
       if (/^omission(s)?$/i.test(desc)) { band = 'Omission'; parent = ''; return; }
       if (/^addition(s)?$/i.test(desc)) { band = 'Addition'; parent = ''; return; }
       if (/risk allowance/i.test(desc)) { const m = desc.match(/(\d+(\.\d+)?)\s*%/); out.risk = { pct: m ? Number(m[1]) : isN(qty) && qty < 1 ? qty * 100 : null, amount: isN(amount) ? amount : null }; return; }
@@ -905,12 +925,12 @@ window.VARILINK_CONFIG = {
       const div = desc.match(/^DIVISION\s*0*(\d+)/i);
       if (div) { division = Number(div[1]); section = desc; parent = ''; if (isN(amount) && !unit) return; return; }
       if (/^section\b/i.test(desc)) { section = desc; parent = ''; return; }
-      if (band && desc && !unit && isN(amount) && amount !== 0 && !isN(qty)) { out.rows.push({ item: '', desc: desc.slice(0, 320), unit: 'Item', qty: amount < 0 ? -1 : 1, rate: Math.abs(amount), amount, ref: '', band, division, section, discipline: '' }); return; }
-      if (!unit || !(isN(qty) || isN(rate))) { if (desc.length > 12 && !desc.startsWith('*')) parent = desc; return; }
-      if (!isN(rate) && isN(amount) && amount !== 0) { out.rows.push({ item: h.item >= 0 ? T(row[h.item]) : '', desc: `${desc.slice(0, 280)}${unit === '%' && isN(qty) ? ` (${qty}%)` : ''}`, unit: 'Item', qty: amount < 0 ? -1 : 1, rate: Math.abs(amount), amount, ref: '', band, division, section, discipline: '' }); return; }
+      if (band && desc && !unit && amount != null && amount !== 0 && qty == null) { out.rows.push({ item: '', desc: desc.slice(0, 320), unit: 'Item', qty: amount < 0 ? -1 : 1, rate: Math.abs(amount), amount, ref: '', band, division, section, discipline: '' }); return; }
+      if (!unit || !(qty != null || rate != null)) { if (desc.length > 12 && !desc.startsWith('*')) parent = desc; return; }
+      if (rate == null && amount != null && amount !== 0) { out.rows.push({ item: h.item >= 0 ? T(row[h.item]) : '', desc: `${desc.slice(0, 280)}${unit === '%' && isN(qty) ? ` (${qty}%)` : ''}`, unit: 'Item', qty: amount < 0 ? -1 : 1, rate: Math.abs(amount), amount, ref: '', band, division, section, discipline: '' }); return; }
       const full = parent && parent !== desc ? `${parent.slice(0, 160)}: ${desc}` : desc;
       const refTxt = h.ref >= 0 ? T(row[h.ref]) : '';
-      out.rows.push({ item: h.item >= 0 ? T(row[h.item]) : '', desc: full.slice(0, 320), unit, qty: isN(qty) ? qty : 0, rate: isN(rate) ? rate : 0, amount: isN(amount) ? amount : 0, ref: refTxt, band, division, section, discipline: division ? DISC(division) : '' });
+      out.rows.push({ item: h.item >= 0 ? T(row[h.item]) : '', desc: full.slice(0, 320), unit, qty: qty != null ? qty : 0, rate: rate != null ? rate : 0, amount: amount != null ? amount : 0, ref: refTxt, band, division, section, discipline: division ? DISC(division) : '' });
     });
     return out;
   }
@@ -1184,26 +1204,26 @@ window.VARILINK_CONFIG = {
       if (!r) return;
       const desc = c.desc >= 0 ? T(r[c.desc]) : '';
       const unit = c.unit >= 0 ? T(r[c.unit]) : '';
-      const qty = c.qty >= 0 ? r[c.qty] : null;
-      const rate = c.rate >= 0 ? r[c.rate] : null;
-      const total = c.total >= 0 ? r[c.total] : null;
-      const weight = c.weight >= 0 ? r[c.weight] : null;
-      if (/^division\b/i.test(desc)) { divisions++; division = desc; const m = desc.match(/^division\s*([0-9]+[a-z]?|[a-z])\b/i); divNo = m ? m[1].toUpperCase() : 'X'; section = ''; divDeclared[division] = isN(total) ? total : null; divItems[division] = 0; return; }
+      const qty = c.qty >= 0 ? numLike(r[c.qty]) : null;
+      const rate = c.rate >= 0 ? numLike(r[c.rate]) : null;
+      const total = c.total >= 0 ? numLike(r[c.total]) : null;
+      const weight = c.weight >= 0 ? numLike(r[c.weight]) : null;
+      if (/^division\b/i.test(desc)) { divisions++; division = desc; const m = desc.match(/^division\s*([0-9]+[a-z]?|[a-z])\b/i); divNo = m ? m[1].toUpperCase() : 'X'; section = ''; divDeclared[division] = total != null ? total : null; divItems[division] = 0; return; }
       if (/^section\b/i.test(desc)) { sections++; section = desc; return; }
-      if (unit && (isN(qty) || isN(rate))) {
-        if (!isN(qty) || !isN(rate)) return;
+      if (unit && (qty != null || rate != null)) {
+        if (qty == null || rate == null) return;
         if (!scopeCode && scope) scopeCode = scopeShort(scope);
         const key = (scopeCode || 'BOQ') + '-' + (divNo || '0');
         seq[key] = (seq[key] || 0) + 1;
         const code = key + '-' + String(seq[key]).padStart(2, '0');
-        if (!isN(total)) rateOnly++;
+        if (total == null) rateOnly++;
         if (divItems[division] == null) divItems[division] = 0;
-        divItems[division] += isN(total) ? total : r2(qty * rate);
-        items.push({ code, desc, unit, qty, rate, amount: isN(total) ? total : r2(qty * rate), declared: isN(total), scope: scope || '', division: division || '', section: section || '', discipline: '', band: '', ref: '' });
+        divItems[division] += total != null ? total : r2(qty * rate);
+        items.push({ code, desc, unit, qty, rate, amount: total != null ? total : r2(qty * rate), declared: total != null, scope: scope || '', division: division || '', section: section || '', discipline: '', band: '', ref: '' });
         return;
       }
-      if (!unit && isN(weight)) { fixation++; return; }
-      if (!unit && desc && isN(total)) {
+      if (!unit && weight != null) { fixation++; return; }
+      if (!unit && desc && total != null) {
         if (SCOPE_KEY.test(desc)) { scope = desc; scopeCode = scopeShort(desc); divNo = ''; division = ''; section = ''; }
         return;
       }
@@ -1218,7 +1238,7 @@ window.VARILINK_CONFIG = {
       stats: { fixation, rateOnly, divisions, sections, undeclared } };
   }
 
-  const api = { T, bookFrom, msgFrom, formLogos, parseIPC, amountWords, wordsValue, findHeader, parseTable, parseBOQ, parseTakeoff, parseCR, similarity, similar, rank, overlap, matchAssessment, autoClauses, classify, crDigits, TOPICS: TOPICS.map(t => t[0]) };
+  const api = { T, numLike, bookFrom, msgFrom, formLogos, parseIPC, amountWords, wordsValue, findHeader, parseTable, parseBOQ, parseTakeoff, parseCR, similarity, similar, rank, overlap, matchAssessment, autoClauses, classify, crDigits, TOPICS: TOPICS.map(t => t[0]) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Reader = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 </script><script>// Fictional sample projects. Names, quantities and rates are invented. No client data.
